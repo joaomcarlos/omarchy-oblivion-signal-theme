@@ -19,6 +19,10 @@ RailModule {
   readonly property int samples: 600 // 1 Hz samples: a 10-minute window
   property bool stale: true
   property bool udp: false // transport latch: datagrams reached the listener
+  // the tailer exits on a port conflict or a closed stdout pipe; QML does
+  // not restart an exited process, so the panel would stay frozen and the
+  // published snapshot would go stale for good
+  property bool tailerAlive: true
   property string tech: ""
   property string queue: ""
   property real prog: 0
@@ -238,7 +242,8 @@ RailModule {
     height: width * 0.5
 
     Process {
-      running: root.visible
+      id: tailer
+      running: root.visible && root.tailerAlive
       command: ["python3",
         Qt.resolvedUrl("science.py").toString().replace("file://", "")]
       stdout: SplitParser {
@@ -246,6 +251,20 @@ RailModule {
           root.ingest(line)
         }
       }
+      onExited: {
+        // a visibility-driven stop also lands here; only revive the tailer
+        // when it died on its own
+        if (root.visible) {
+          root.tailerAlive = false
+          tailerRestart.restart()
+        }
+      }
+    }
+
+    Timer {
+      id: tailerRestart
+      interval: 3000
+      onTriggered: root.tailerAlive = true
     }
 
     // hairline grid — 5 horizontal + 5 vertical lines

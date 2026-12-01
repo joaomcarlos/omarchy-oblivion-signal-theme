@@ -8,9 +8,11 @@ and this listener ACKs every datagram back to the game's port 34199 — the
 mod only appends to script-output/oblivion-science.jsonl while no ACKs are
 arriving, so the file is a live fallback, not a second copy. This listener
 prefers UDP once a datagram has arrived — before that it tails the file, so
-games launched without the flag keep working unchanged. When the game is
-not running — or samples have gone quiet — a {"stale": true} marker is
-emitted so the panel can say so instead of drawing a flat line.
+games launched without the flag keep working unchanged. Either path keeps
+the published snapshot current, so local displays that read it on a timer
+never serve a frozen sample. When the game is not running — or samples have
+gone quiet — a {"stale": true} marker is emitted so the panel can say so
+instead of drawing a flat line.
 """
 import glob
 import json
@@ -48,6 +50,25 @@ def publish_udp_sample(data):
     pending = UDP_SNAPSHOT.with_suffix(".tmp")
     pending.write_bytes(data)
     pending.replace(UDP_SNAPSHOT)
+
+
+def bind_listener():
+    """Bind the game's UDP port, waiting out whoever else holds it.
+
+    A second rail instance can own the port for a moment after a reload.
+    Dying on EADDRINUSE would leave this panel frozen for good, so keep
+    trying until the port is free.
+    """
+    while True:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        try:
+            sock.bind(("127.0.0.1", LISTEN_PORT))
+            sock.setblocking(False)
+            return sock
+        except OSError as exc:
+            print(f"Port {LISTEN_PORT} is busy ({exc}); waiting", file=sys.stderr)
+            sock.close()
+            time.sleep(2.0)
 
 
 def data_roots():
@@ -122,9 +143,7 @@ def resolve_icons(names):
 
 
 def main():
-    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    sock.bind(("127.0.0.1", LISTEN_PORT))
-    sock.setblocking(False)
+    sock = bind_listener()
 
     offset = 0
     first = True
@@ -196,16 +215,24 @@ def main():
                 if first and size > INITIAL_TAIL:
                     offset = size - INITIAL_TAIL
                 if size > offset:
-                    with open(PATH, "r", errors="replace") as handle_file:
+                    with open(PATH, "rb") as handle_file:
                         handle_file.seek(offset)
-                        for line in handle_file:
-                            line = line.strip()
-                            if not line:
+                        for raw in handle_file:
+                            raw = raw.strip()
+                            if not raw:
                                 continue
                             try:
-                                handle(json.loads(line))
+                                sample = json.loads(raw.decode("utf-8", "replace"))
                             except ValueError:
                                 continue  # partial line from a concurrent append
+                            # keep the published snapshot fresh on this path
+                            # too: local displays read it on a timer and
+                            # would otherwise sit on a frozen sample
+                            try:
+                                publish_udp_sample(raw)
+                            except OSError:
+                                pass
+                            handle(sample)
                         offset = handle_file.tell()
             first = False
 
