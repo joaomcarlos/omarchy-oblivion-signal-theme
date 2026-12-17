@@ -154,11 +154,12 @@ to nordic blues with `papirus-folders -C nordic -t Papirus-Dark`.
 `rail/` is a standalone [Quickshell](https://quickshell.ca) instance that
 draws the right-hand instrument rail inside the workspace `gaps_out`
 reservation. It reads the active theme's `colors.toml`, so it follows theme
-swaps. Four modules, top to bottom:
+swaps. The rail uses Saira for headings and OCR-A for readings.
 
-- **SIGNAL // CH 03** — a real audio FFT when `cava` is installed
-  (`rail/cava.conf`, 48 bars off the PipeWire monitor), falling back to a
-  CPU-biased walk without it.
+- **SIGNAL // CH 03** shows 48 audio bands from PipeWire via `cava`.
+  Each cap holds its peak for 300 ms. Coral marks the strongest peak,
+  shown as a percentage of Cava's automatic scale. Without Cava, the
+  display switches to a CPU-driven simulation labeled `SIMULATED`.
 - **TET // SYSTEM // VITALS** — real readings from `rail/poll.sh`: GPU
   (temp + util) and GPU - VRAM, CPU (temp + util) and MEM, NET throughput,
   DISK read/write rates plus usage percent, and UPTIME. GPU rows hide when
@@ -274,9 +275,9 @@ Until the game is running the panel reads `NO SIGNAL`.
 ### Bar workspaces plugin (optional)
 
 `plugins/oblivion.workspaces/` is a clone of the built-in `omarchy.workspaces`
-bar widget (`omarchy.clonedFrom`) drawn in the theme's visual language:
-zero-padded `01`–`10` readouts, a 1px rule under the focused cell, coral
-flicker on urgent workspaces. The hook links it into
+bar widget. Workspace numbers run from `01` to `10`. The focused workspace
+has a bright cyan number and a 2px underline. Urgent workspaces flicker
+coral. The hook links it into
 `~/.config/omarchy/plugins/` and swaps it into the bar slot of the stock
 widget; switching themes restores the stock widget. Manual install:
 
