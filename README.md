@@ -42,6 +42,26 @@ this repo must be cloned as `omarchy-oblivion-signal-theme` (or
 `oblivion-signal-theme`, `oblivion-signal`) for the theme to install as
 `oblivion-signal`. The optional hook below also checks for that name.
 
+### Wallpapers
+
+The original dot lattice remains the default. Two 5120 × 1440 backgrounds
+adapt the artwork from the Oblivion Signal website. Both keep the main
+graphic inside a centered 16:9 crop.
+
+- [Luna](backgrounds/oblivion-signal_luna.png) frames the Moon with an
+  orbital reticle and a signal trace. Lunar maps from
+  [NASA Goddard and Arizona State University](https://svs.gsfc.nasa.gov/4720/).
+- [Wave](backgrounds/oblivion-signal_wave.png) expands the site's waveform
+  into a static 16-band graph with a coral peak.
+
+Use `omarchy theme bg next` to cycle through the installed backgrounds.
+To select Luna directly, run the command below. Substitute `wave` for
+`luna` to select Wave.
+
+```bash
+omarchy theme bg set ~/.config/omarchy/themes/oblivion-signal/backgrounds/oblivion-signal_luna.png
+```
+
 ### Full window treatment (recommended)
 
 Omarchy strips `*.lua` files from themes installed from a git repo and
@@ -269,7 +289,7 @@ omarchy plymouth set '#0D141C' '#B5D2E3' ~/.config/omarchy/themes/oblivion-signa
 | `chromium.theme` | Chromium browser tint |
 | `limine/limine.conf` | Bootloader palette + branding |
 | `plymouth/logo.svg` / `.png` | Boot splash reticle mark |
-| `backgrounds/` | Wallpaper — dot lattice, faint reticle, signal trace, coordinate marks (+ SVG source) |
+| `backgrounds/` | Original dot lattice and its SVG source, plus Luna and Wave wallpapers |
 | `preview.png` / `preview-unlock.png` | Theme picker previews |
 | `screenshots/` | README screenshots |
 
