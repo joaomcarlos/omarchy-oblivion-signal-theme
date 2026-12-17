@@ -29,6 +29,10 @@ of the running system.
 
 ## Install
 
+Omarchy switches to Oblivion Signal as soon as the installation finishes.
+If you already have a theme named `oblivion-signal`, back up any local
+changes first. The installer replaces that directory.
+
 ```bash
 omarchy theme install https://github.com/joaomcarlos/omarchy-oblivion-signal-theme
 ```
@@ -53,11 +57,13 @@ omarchy theme set oblivion-signal
 
 ### Optional: font, GTK and icon automation hook
 
-The theme's finishing touches live in a `theme-set` hook at
-`hooks/theme-set.d/oblivion-signal`. Install it with:
+Install the hook from the installed theme directory, then reapply the
+theme to run it. If you also want the full window treatment, you can
+skip the earlier `omarchy theme set` command and run it just once here.
 
 ```bash
-omarchy hook install theme-set hooks/theme-set.d/oblivion-signal
+omarchy hook install theme-set ~/.config/omarchy/themes/oblivion-signal/hooks/theme-set.d/oblivion-signal
+omarchy theme set oblivion-signal
 ```
 
 When Oblivion Signal is applied, the hook:
@@ -69,7 +75,7 @@ When Oblivion Signal is applied, the hook:
   `~/.config/gtk-3.0/`, backing up any files already there;
 - links `icons/oblivion-signal` into `~/.local/share/icons/` and rebuilds
   the icon cache;
-- sets the Adwaita cursor theme, which suits the instrument look;
+- enables the bundled `oblivion-signal-cursors` theme;
 - links the `oblivion.workspaces` shell plugin into
   `~/.config/omarchy/plugins/` and swaps it into the bar slot of the stock
   workspaces widget (zero-padded readouts, underline on the focused cell,
@@ -77,9 +83,10 @@ When Oblivion Signal is applied, the hook:
 - adds a marked `quickshell -p` autostart block to
   `~/.config/hypr/autostart.lua` and launches the telemetry rail (below).
 
-On switching to any other theme it restores the previous font, GTK CSS
-files and cursor theme, swaps the stock workspaces widget back, removes
-the plugin link, stops the rail, and removes its autostart block.
+Switching themes stops the rail and removes its autostart block. If the
+hook saved your previous font, it also restores the font, GTK CSS files,
+cursor theme and stock workspaces widget, and removes the plugin link.
+If your monospace font was already OCRA, the hook skips that restoration.
 
 ### Icon theme
 
