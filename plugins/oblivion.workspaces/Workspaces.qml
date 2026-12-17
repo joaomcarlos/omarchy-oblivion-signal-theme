@@ -2,10 +2,11 @@ import QtQuick
 import QtQuick.Layouts
 import Quickshell.Hyprland
 import qs.Commons
+import qs.Commons as Commons
 import qs.Ui
 
 // Oblivion Signal workspaces — a clone of omarchy.workspaces re-drawn to the
-// theme's component language: zero-padded readouts, a 1px rule under the
+// theme's component language: zero-padded readouts, a 2px rule under the
 // focused cell, and a coral stepped flicker on urgent workspaces.
 BarWidget {
   id: root
@@ -76,7 +77,7 @@ BarWidget {
         bar: root.bar
         text: ("0" + modelData).slice(-2)
         // Inactive cells sit at muted-data level; the focused datum is bright.
-        foreground: focused ? Color.bar.text : Qt.alpha(Color.bar.text, 0.6)
+        foreground: focused ? "#A3CFE3" : Qt.alpha(bar ? bar.barForeground : Commons.Color.foreground, 0.6)
         active: urgent && flickerOn
         opacity: occupied || focused ? 1 : 0.5
         horizontalMargin: 6
@@ -85,7 +86,7 @@ BarWidget {
         fixedHeight: root.barSize
         onPressed: function() { root.focusWorkspace(modelData) }
 
-        // 1px rule under the active datum — coral when the cell is urgent.
+        // Keep urgency distinct from focus.
         Rectangle {
           visible: cell.focused || cell.urgent
           anchors {
@@ -96,8 +97,8 @@ BarWidget {
             rightMargin: 4
             bottomMargin: 2
           }
-          height: 1
-          color: cell.urgent ? Color.urgent : Color.accent
+          height: cell.focused ? 2 : 1
+          color: cell.urgent ? Commons.Color.urgent : Commons.Color.accent
           opacity: cell.urgent ? (cell.flickerOn ? 1 : 0.35) : 1
         }
 

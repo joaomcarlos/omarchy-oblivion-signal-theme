@@ -4,7 +4,7 @@
   "name": "Oblivion Workspaces",
   "version": "1.0.0",
   "author": "Oblivion Signal",
-  "description": "Zero-padded workspace readouts — the active cell gets a 1px rule, urgent cells flicker coral",
+  "description": "Zero-padded workspace readouts — the active cell gets a 2px rule, urgent cells flicker coral",
   "license": "MIT",
   "kinds": [
     "bar-widget"
