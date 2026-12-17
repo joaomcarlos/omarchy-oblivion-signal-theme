@@ -39,9 +39,16 @@ ShellRoot {
       WlrLayershell.layer: WlrLayer.Top
       WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
-      // No input region — the rail is read-only instrumentation; clicks fall
-      // through to whatever is beneath it.
-      mask: Region {}
+      // Read-only instrumentation: clicks fall through to whatever is beneath
+      // the rail, except for the Spotify transport row. The mask is applied
+      // once when the window is created, so give it literal bounds matching
+      // SignalModule's controls row (window-local 14,47 328x22).
+      mask: Region {
+        x: 14
+        y: 47
+        width: 328
+        height: 22
+      }
 
       Column {
         anchors {

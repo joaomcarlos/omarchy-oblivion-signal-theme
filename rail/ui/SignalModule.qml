@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Services.Mpris
 
 RailModule {
   id: root
@@ -18,6 +19,18 @@ RailModule {
   property int peakBand: 0
   property int peakPercent: 0
 
+  // Spotify's MPRIS player, while the app is running; null otherwise.
+  readonly property var spotify: {
+    if (!Mpris.players) return null
+    var list = Mpris.players.values || []
+    for (var i = 0; i < list.length; i++) {
+      var p = list[i]
+      var id = ((p.identity || "") + " " + (p.desktopEntry || "")
+        + " " + (p.dbusName || "")).toLowerCase()
+      if (id.indexOf("spotify") >= 0) return p
+    }
+    return null
+  }
   // Keep the caps steady for a beat, then let them fall one scale per second.
   function frame(values, isLive) {
     const now = Date.now()
@@ -76,6 +89,50 @@ RailModule {
         values.push(Math.max(0.04, Math.min(1, old + (target - old) * 0.18 + (Math.random() - 0.5) * 0.24)))
       }
       root.frame(values, false)
+    }
+  }
+
+  // Spotify transport — only present while Spotify is running.
+  Item {
+    id: spotifyControls
+    visible: root.spotify !== null
+    width: parent.width
+    height: 22
+
+    Text {
+      anchors {
+        left: parent.left
+        verticalCenter: parent.verticalCenter
+      }
+      text: "SPOTIFY"
+      color: pal.mutedData
+      font.family: "Blender Trial"
+      font.pixelSize: 9
+      font.letterSpacing: 1.3
+    }
+
+    Row {
+      anchors {
+        right: parent.right
+        verticalCenter: parent.verticalCenter
+      }
+      spacing: 4
+
+      MediaButton {
+        pal: root.pal
+        glyph: "<<"
+        onClicked: { if (root.spotify) root.spotify.previous() }
+      }
+      MediaButton {
+        pal: root.pal
+        glyph: root.spotify && root.spotify.isPlaying ? "||" : ">"
+        onClicked: { if (root.spotify) root.spotify.togglePlaying() }
+      }
+      MediaButton {
+        pal: root.pal
+        glyph: ">>"
+        onClicked: { if (root.spotify) root.spotify.next() }
+      }
     }
   }
 
