@@ -169,8 +169,8 @@ swaps. The rail uses Saira for headings and OCR-A for readings.
   trace (raw packs/min multiplied by lab drain, module and research
   productivity, so it reads above the game's own packs/min), the technology
   under research, and its progress (see below).
-- **AGENTS // LIVE** — the five most-recently-active running Devin and
-  Codex sessions (see below).
+- **AGENTS // LIVE** — running and recent chats across Devin, Codex,
+  OpenCode, Claude Code, Pi and Hermes (see below).
 - **PROCESS // TOP LOAD** — the five heaviest apps by live CPU%
   (`rail/ui/procs.py`, top-style deltas summed across each app's
   processes), one 64px square per app with its name, CPU% and memory RSS.
@@ -198,9 +198,11 @@ reservation it draws over windows at the right edge.
 
 `rail/ui/agents` is a compiled Rust helper (source in
 `rail/ui/agents-rs/`) that polls every 1.5s and emits one JSON line per
-tick; the module renders the five most-recently-active sessions, each as
-`AGENT — session` over your latest prompt (`> …`) and the model's last few
-lines. Rebuild it after changing the source:
+tick; the module renders up to 13 running and recent chats, live ones
+first, each as `AGENT — session` over your latest prompt (`> …`) and, when
+space allows, the model's last few lines. The header counts live chats and
+total chats; at least one recent chat per agent is kept so idle agents
+stay visible. Rebuild it after changing the source:
 
 ```bash
 cargo build --release --manifest-path rail/ui/agents-rs/Cargo.toml
@@ -208,14 +210,34 @@ cp rail/ui/agents-rs/target/release/agents rail/ui/agents
 ```
 
 - **Devin** — `~/.local/share/devin/cli/session_locks/<slug>.lock` holds the
-  session PID; a live PID means running. Text comes from the newest assistant
-  segment in `sessions.db` (`message_nodes`), the transcript as fallback;
-  recency sorts on `MAX(created_at)`, so mid-turn writes count.
-- **Codex** — live `codex` TUI processes (app-server/daemon filtered out) map
-  to `~/.codex/sessions/**/rollout-*-<uuid>.jsonl`; the last `agent_message`
-  or `task_complete` payload is the stream, the last `UserMessage` item the
-  prompt.
-- Sessions idle for three days or more are hidden, as are finished ones.
+  session PID; a live `devin` process means running. Recent chats come from
+  `sessions.db`; text comes from the newest assistant segment in
+  `message_nodes` (the transcript as fallback), and recency sorts on the
+  newest message node, so mid-turn writes count.
+- **Codex** — live `codex` TUI processes map to
+  `~/.codex/sessions/**/rollout-*-<uuid>.jsonl`. T3's shared `codex
+  app-server` is not a chat itself; its live threads are the rollout files
+  written within the last two minutes, and older rollouts supply recent
+  chats. Both the old `user_message` / `agent_message` / `task_complete`
+  format and the newer `response_item` message format are parsed.
+- **OpenCode** — recent non-archived rows in
+  `~/.local/share/opencode/opencode.db` (`session_v2`), with the latest
+  user text and assistant text parts from `session_message`/`session_part`;
+  rows with `time_busy` newer than `time_idle` are live.
+- **Claude Code** — live `claude` processes map via `--session-id` /
+  `--resume` (or their working directory fallback) to
+  `~/.claude/projects/*/<session-id>.jsonl`; older transcripts supply
+  recent chats. Reads the last non-meta user prompt and assistant text
+  blocks.
+- **Pi** — live `pi` processes map via `--session` / `--session-id` (or the
+  working directory's newest session file) under
+  `~/.pi/agent/sessions/<project>/`; older session files supply recent
+  chats. Reads the latest user message and assistant text blocks,
+  preferring the session's display name.
+- **Hermes** — live entries in `~/.hermes/runtime/active_sessions.json` and
+  recently active unended rows in `~/.hermes/state.db` (`sessions`); older
+  non-cron sessions supply recent chats, with the latest messages from
+  `messages`.
 
 #### SCIENCE // RESEARCH
 

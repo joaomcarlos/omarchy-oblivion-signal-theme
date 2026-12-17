@@ -2,15 +2,21 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 
-// AGENTS // LIVE — the last five running Devin sessions, each with the tail
-// of its latest agent message. The compiled `agents` helper (from
-// agents-rs/) watches session_locks + transcripts and emits one JSON line per
+// AGENTS // LIVE — active and recent chats across Devin, Codex, OpenCode,
+// Claude Code, Pi and Hermes. The compiled `agents` helper (from agents-rs/)
+// watches their session stores and live processes and emits one JSON line per
 // tick.
 RailModule {
   id: root
   label: "AGENTS // LIVE"
-  state: agents.length > 0 ? agents.length + " ACTIVE" : "IDLE"
-  stateDot: agents.length > 0 ? pal.ok : pal.mutedData
+  readonly property int liveCount: agents.reduce(function(total, a) {
+    return total + (a.active ? 1 : 0)
+  }, 0)
+  state: agents.length === 0 ? "IDLE"
+    : liveCount > 0 && liveCount < agents.length ? liveCount + " LIVE · " + agents.length + " CHATS"
+    : liveCount > 0 ? liveCount + " ACTIVE"
+    : agents.length + " CHATS"
+  stateDot: liveCount > 0 ? pal.ok : pal.mutedData
 
   property var agents: []
   property real maxHeight: Infinity
@@ -21,10 +27,33 @@ RailModule {
     font.family: "OCRA"
     font.pixelSize: 9
   }
+  readonly property int cardSpacing: agents.length > 8 ? 3 : 10
+  readonly property int cardBaseHeight: 24
+  readonly property int lineSlots: {
+    if (maxHeight === Infinity) return 6 * Math.max(1, liveCount)
+    const reserved = 32 + Math.max(0, agents.length - 1) * cardSpacing
+      + agents.length * cardBaseHeight
+    return Math.max(0, Math.floor((maxHeight - reserved) / (summaryFont.height + 2)))
+  }
+
+  function lineAllowance(agent, idx) {
+    if (maxHeight === Infinity) return 6
+    if (liveCount > 0 && !agent.active) return 0
+    let rank = 0
+    if (liveCount > 0) {
+      for (let i = 0; i < idx; i++) if (agents[i].active) rank++
+    } else {
+      rank = idx
+    }
+    const eligible = liveCount > 0 ? liveCount : agents.length
+    const base = Math.floor(lineSlots / Math.max(1, eligible))
+    const extra = lineSlots % Math.max(1, eligible)
+    return Math.min(6, base + (rank < extra ? 1 : 0))
+  }
 
   Column {
     width: parent.width
-    spacing: 10
+    spacing: root.cardSpacing
 
     Process {
       running: root.visible
@@ -45,16 +74,22 @@ RailModule {
       Column {
         id: agentEntry
         required property var modelData
-        readonly property real budget: Math.max(0,
-          (root.maxHeight - 32 - 10 * (root.agents.length - 1)) / Math.max(1, root.agents.length))
+        readonly property int maxLines: root.lineAllowance(modelData, index)
+        opacity: modelData.active ? 1.0 : 0.72
         width: parent ? parent.width : 300
-        height: Math.min(implicitHeight, budget)
+        height: implicitHeight
         clip: true
         spacing: 2
 
         Text {
           id: agentHeading
-          text: (modelData.kind === "codex" ? "CODEX — " : "DEVIN — ")
+          readonly property string kindLabel: modelData.kind === "codex" ? "CODEX"
+            : modelData.kind === "opencode" ? "OPENCODE"
+            : modelData.kind === "claude" ? "CLAUDE"
+            : modelData.kind === "pi" ? "PI"
+            : modelData.kind === "hermes" ? "HERMES"
+            : "DEVIN"
+          text: kindLabel + " — "
                 + modelData.id.toUpperCase().replace(/-/g, "·")
           color: pal.accent
           font.family: "Blender Trial"
@@ -75,11 +110,7 @@ RailModule {
         }
 
         Repeater {
-          // Drop transcript lines evenly across sessions, not whole agents.
-          model: agentEntry.modelData.lines.slice(0, Math.max(0, Math.floor(
-            (agentEntry.budget - agentHeading.height
-             - (agentPrompt.visible ? agentPrompt.height + agentEntry.spacing : 0))
-            / (root.summaryFont.height + agentEntry.spacing))))
+          model: agentEntry.modelData.lines.slice(0, agentEntry.maxLines)
           Text {
             required property string modelData
             width: parent.width
