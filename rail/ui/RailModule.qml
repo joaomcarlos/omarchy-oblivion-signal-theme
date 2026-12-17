@@ -24,11 +24,11 @@ Item {
       left: parent.left
       right: parent.right
     }
-    spacing: 6
+    spacing: 8
 
     Item {
       width: parent.width
-      height: headerRow.implicitHeight + 8
+      height: Math.max(headerRow.implicitHeight, statusText.implicitHeight) + 7
 
       Row {
         id: headerRow
@@ -41,38 +41,36 @@ Item {
 
         Text {
           text: root.label
-          color: pal.mutedData
-          font.family: "Blender Trial"
-          font.pixelSize: 10
+          color: pal.bright
+          font.family: "Saira"
+          font.weight: Font.DemiBold
+          font.pixelSize: 11
           font.letterSpacing: 1.4
           font.capitalization: Font.AllUppercase
           anchors.verticalCenter: parent.verticalCenter
         }
       }
 
-      Row {
-        anchors {
-          right: parent.right
-          verticalCenter: parent.verticalCenter
-        }
-        spacing: 5
+      Text {
+        id: statusText
+        anchors.right: parent.right
+        anchors.verticalCenter: headerRow.verticalCenter
+        width: Math.min(implicitWidth, Math.max(0, parent.width - headerRow.width - 22))
+        text: root.state
+        textFormat: Text.PlainText
+        elide: Text.ElideRight
+        color: root.alert ? pal.coralBright : pal.readout
+        font.family: "OCRA"
+        font.pixelSize: 10
+      }
 
-        Rectangle {
-          width: 5
-          height: 5
-          radius: 0
-          color: root.stateDot
-          visible: root.stateDot.a > 0
-          anchors.verticalCenter: parent.verticalCenter
-        }
-
-        Text {
-          text: root.state
-          color: root.alert ? pal.coral : pal.mutedData
-          font.family: "OCRA"
-          font.pixelSize: 10
-          anchors.verticalCenter: parent.verticalCenter
-        }
+      Rectangle {
+        anchors.right: statusText.left
+        anchors.rightMargin: 6
+        anchors.verticalCenter: statusText.verticalCenter
+        width: 5
+        height: 5
+        color: root.stateDot
       }
 
       Rectangle {
@@ -82,14 +80,14 @@ Item {
           bottom: parent.bottom
         }
         height: 1
-        color: Qt.alpha(pal.structural, 0.35)
+        color: Qt.alpha(pal.structural, 0.60)
       }
     }
 
     Column {
       id: contentColumn
       width: parent.width
-      spacing: 3
+      spacing: 4
     }
   }
 }

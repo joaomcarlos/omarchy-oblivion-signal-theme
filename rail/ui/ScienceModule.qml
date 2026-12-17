@@ -157,7 +157,7 @@ RailModule {
     Text {
       id: legendLabel
       anchors.left: parent.left
-      width: parent.width * 0.62
+      width: Math.max(0, rateLabel.x - (root.udp ? linkGlow.width * 1.4 + 20 : 8))
       text: stale ? "AWAITING FACTORIO"
             : (queue !== "" ? "NEXT · " + queue.toUpperCase()
                             : "ESPM // RESEARCHED")
@@ -170,7 +170,7 @@ RailModule {
     // UDP link beacon — a scaled halo copy breathing behind the crisp label
     Item {
       visible: root.udp
-      x: legendLabel.contentWidth + 10
+      x: Math.min(legendLabel.width, legendLabel.contentWidth) + 10
       width: linkGlow.paintedWidth
       height: 10
 
@@ -199,6 +199,7 @@ RailModule {
       }
     }
     Text {
+      id: rateLabel
       anchors.right: parent.right
       // raw packs/min (what the game shows) -> effective units/min
       text: stale ? "--" : spm(total) + ">" + spm(rate) + " espm"
@@ -211,7 +212,7 @@ RailModule {
   // research progress — a hairline bar, filled to prog%
   Item {
     width: parent.width
-    height: 9
+    height: 12
 
     Text {
       id: progLabel
@@ -220,7 +221,7 @@ RailModule {
       text: stale ? "--" : prog.toFixed(1) + "%"
       color: pal.readout
       font.family: "OCRA"
-      font.pixelSize: 8
+      font.pixelSize: 9
     }
     Rectangle {
       anchors.verticalCenter: parent.verticalCenter
@@ -239,7 +240,7 @@ RailModule {
   Item {
     id: graph
     width: parent.width
-    height: width * 0.5
+    height: Math.round(width * 0.45)
 
     Process {
       id: tailer
@@ -362,7 +363,7 @@ RailModule {
             color: parent.mark ? parent.mark.color : pal.mutedData
             opacity: parent.leader ? 1 : 0.85
             font.family: "Blender Trial"
-            font.pixelSize: 7
+            font.pixelSize: 9
           }
         }
       }
@@ -425,28 +426,28 @@ RailModule {
       text: root.spm(root.spmMax)
       color: pal.mutedData
       font.family: "Blender Trial"
-      font.pixelSize: 8
+      font.pixelSize: 9
     }
     Text {
       anchors { bottom: parent.bottom; bottomMargin: 3; left: parent.left; leftMargin: 4 }
       text: "0"
       color: pal.mutedData
       font.family: "Blender Trial"
-      font.pixelSize: 8
+      font.pixelSize: 9
     }
     Text {
       anchors { bottom: parent.bottom; bottomMargin: 3; horizontalCenter: parent.horizontalCenter }
       text: "-10M"
       color: pal.mutedData
       font.family: "Blender Trial"
-      font.pixelSize: 8
+      font.pixelSize: 9
     }
     Text {
       anchors { bottom: parent.bottom; bottomMargin: 3; right: parent.right; rightMargin: 4 }
       text: "NOW"
       color: pal.mutedData
       font.family: "Blender Trial"
-      font.pixelSize: 8
+      font.pixelSize: 9
     }
 
     ScanBeam {

@@ -78,7 +78,7 @@ RailModule {
                 text: "0" + (index + 1)
                 color: pal.mutedData
                 font.family: "Blender Trial"
-                font.pixelSize: 8
+                font.pixelSize: 9
                 font.letterSpacing: 1.2
               }
 
@@ -88,7 +88,7 @@ RailModule {
                 text: "×" + proc.n
                 color: pal.mutedData
                 font.family: "OCRA"
-                font.pixelSize: 8
+                font.pixelSize: 9
               }
             }
 
@@ -116,7 +116,7 @@ RailModule {
               text: "CPU"
               color: pal.mutedData
               font.family: "Blender Trial"
-              font.pixelSize: 7
+              font.pixelSize: 9
               font.letterSpacing: 1.2
             }
 
@@ -138,7 +138,7 @@ RailModule {
               text: "MEM"
               color: pal.mutedData
               font.family: "Blender Trial"
-              font.pixelSize: 7
+              font.pixelSize: 9
               font.letterSpacing: 1.2
             }
           }

@@ -33,7 +33,7 @@ RailModule {
     property Component rightContent: null
 
     width: parent ? parent.width : 300
-    height: 16
+    height: 18
 
     Text {
       anchors {
@@ -42,8 +42,8 @@ RailModule {
       }
       text: label
       color: pal.mutedData
-      font.family: "Blender Trial"
-      font.pixelSize: 9
+      font.family: "Saira"
+      font.pixelSize: 10
       font.letterSpacing: 1.4
     }
 
@@ -258,7 +258,7 @@ RailModule {
       id: netRail
       Item {
         width: 150
-        height: 16
+        height: 18
 
         Text {
           anchors {

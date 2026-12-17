@@ -72,7 +72,7 @@ RailModule {
   Item {
     id: graph
     width: parent.width
-    height: width * 0.5
+    height: Math.round(width * 0.42)
 
     Timer {
       interval: 2000
@@ -176,28 +176,28 @@ RailModule {
       text: "100"
       color: pal.mutedData
       font.family: "Blender Trial"
-      font.pixelSize: 8
+      font.pixelSize: 9
     }
     Text {
       anchors { bottom: parent.bottom; bottomMargin: 3; left: parent.left; leftMargin: 4 }
       text: "0"
       color: pal.mutedData
       font.family: "Blender Trial"
-      font.pixelSize: 8
+      font.pixelSize: 9
     }
     Text {
       anchors { bottom: parent.bottom; bottomMargin: 3; horizontalCenter: parent.horizontalCenter }
       text: "-2M"
       color: pal.mutedData
       font.family: "Blender Trial"
-      font.pixelSize: 8
+      font.pixelSize: 9
     }
     Text {
       anchors { bottom: parent.bottom; bottomMargin: 3; right: parent.right; rightMargin: 4 }
       text: "NOW"
       color: pal.mutedData
       font.family: "Blender Trial"
-      font.pixelSize: 8
+      font.pixelSize: 9
     }
 
     ScanBeam {
