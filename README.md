@@ -62,6 +62,27 @@ To select Luna directly, run the command below. Substitute `wave` for
 omarchy theme bg set ~/.config/omarchy/themes/oblivion-signal/backgrounds/oblivion-signal_luna.png
 ```
 
+### Luna lock screen (optional)
+
+With Luna selected, a large clock and date sit above Omarchy's password
+field. Two arcs follow the minute hand and sweep around the Moon during
+password verification. A failed attempt turns the ring coral. Other
+wallpapers keep the standard lock view.
+
+The installer builds a local plugin from the installed Omarchy lock screen.
+It adds a visual layer behind the original field and leaves the password
+and fingerprint code unchanged. Run these commands while unlocked.
+
+```bash
+python3 ~/.config/omarchy/themes/oblivion-signal/plugins/oblivion.lock/install.py
+omarchy-shell shell rescanPlugins
+omarchy plugin enable oblivion.lock
+```
+
+Use `omarchy plugin enable omarchy.lock` to restore the built-in lock.
+The clone is a snapshot. After an Omarchy lock update, switch back to
+the built-in lock and rerun the three commands to pick up the changes.
+
 ### Full window treatment (recommended)
 
 Omarchy strips `*.lua` files from themes installed from a git repo and
@@ -290,6 +311,7 @@ omarchy plymouth set '#0D141C' '#B5D2E3' ~/.config/omarchy/themes/oblivion-signa
 | `rail/` | Standalone Quickshell telemetry rail — signal trace, vitals, load trace, live agents (see above) |
 | `factorio/oblivion-science-signal/` | Factorio 2.1 addon writing science telemetry for the rail |
 | `plugins/oblivion.workspaces/` | Bar-widget clone of `omarchy.workspaces` — padded readouts, active underline |
+| `plugins/oblivion.lock/` | Luna clock, orbital indicator and local lock plugin installer |
 | `hooks/theme-set.d/oblivion-signal` | Automation hook — font, GTK CSS, icons, cursor, plugin swap, rail lifecycle |
 | `gtk.css` / `gtk3.css` | libadwaita / GTK3 overrides, installed by the theme-set hook |
 | `btop.theme` | btop color scheme |
