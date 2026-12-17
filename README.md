@@ -174,9 +174,16 @@ reservation it draws over windows at the right edge.
 
 #### AGENTS // LIVE
 
-`rail/ui/agents.py` polls every 1.5s and emits one JSON line per tick; the
-module renders the five most-recently-active sessions, each as `AGENT —
-session` over your latest prompt (`> …`) and the model's last few lines.
+`rail/ui/agents` is a compiled Rust helper (source in
+`rail/ui/agents-rs/`) that polls every 1.5s and emits one JSON line per
+tick; the module renders the five most-recently-active sessions, each as
+`AGENT — session` over your latest prompt (`> …`) and the model's last few
+lines. Rebuild it after changing the source:
+
+```bash
+cargo build --release --manifest-path rail/ui/agents-rs/Cargo.toml
+cp rail/ui/agents-rs/target/release/agents rail/ui/agents
+```
 
 - **Devin** — `~/.local/share/devin/cli/session_locks/<slug>.lock` holds the
   session PID; a live PID means running. Text comes from the newest assistant

@@ -3,8 +3,9 @@ import Quickshell
 import Quickshell.Io
 
 // AGENTS // LIVE — the last five running Devin sessions, each with the tail
-// of its latest agent message. agents.py watches session_locks + transcripts
-// and emits one JSON line per tick.
+// of its latest agent message. The compiled `agents` helper (from
+// agents-rs/) watches session_locks + transcripts and emits one JSON line per
+// tick.
 RailModule {
   id: root
   label: "AGENTS // LIVE"
@@ -27,8 +28,8 @@ RailModule {
 
     Process {
       running: root.visible
-      command: ["python3",
-        Qt.resolvedUrl("agents.py").toString().replace("file://", "")]
+      command: [
+        Qt.resolvedUrl("agents").toString().replace("file://", "")]
       stdout: SplitParser {
         onRead: function(line) {
           try {
