@@ -30,32 +30,48 @@ def lyrics(title, artist, album, duration):
                   for m, s, text in re.findall(r'\[(\d+):(\d+(?:\.\d+)?)\](.*)', lrc))
 
 
-@lru_cache(maxsize=4)
+@lru_cache(maxsize=24)
+def lookup(hour, *args):
+    return subprocess.check_output(['yt-dlp', '--ignore-config', '--no-cache-dir',
+                                    '--no-playlist', *args], timeout=12, text=True)
+
+
 def video(title, artist, duration, hour):
-    def lookup(*args):
-        return subprocess.check_output(['yt-dlp', '--ignore-config', '--no-cache-dir',
-                                        '--no-playlist', *args], timeout=25, text=True)
-    results = lookup('--flat-playlist', '-j', f'ytsearch8:{artist} {title} official music video')
-    candidates = []
-    for row in results.splitlines():
-        item = json.loads(row)
-        name = item['title'].casefold()
-        delta = abs((item.get('duration') or 0) - duration)
-        words = re.findall(r'\w+', title.casefold().split('(')[0])
-        if delta > 8 or not words or not all(w in name for w in words):
-            continue
-        if any(w in name and w not in title.casefold() for w in ('cover', 'karaoke', 'reaction', 'instrumental')):
-            continue
-        candidates.append((delta - 5 * ('official' in name) - 5 * ('video' in name), item['id']))
-    for _, key in sorted(candidates)[:2]:
+    # Keep version names in the first query. Strip credits and release tags on retry.
+    short = re.split(r'\s*[(\[]|\s+-\s+|\s+feat\.', title, flags=re.I)[0].strip() or title
+    words = re.findall(r'\w+', short.casefold())
+    artists = re.findall(r'\w+', artist.casefold())
+    tried = set()
+    for query in (f'{artist} {title} official music video', f'{artist} {short}'):
         try:
-            url = lookup('-f', 'bv[height<=480][protocol=https]/b[protocol=https]', '-g',
-                         'https://www.youtube.com/watch?v=' + key).strip()
-            if url.startswith('https://'):
-                return url
+            results = lookup(hour, '--flat-playlist', '-j', f'ytsearch10:{query}')
         except subprocess.SubprocessError:
             continue
-    raise ValueError('No matching stream')
+        candidates = []
+        for row in results.splitlines():
+            item = json.loads(row)
+            name = (item.get('title') or '').casefold()
+            channel = (item.get('channel') or item.get('uploader') or '').casefold()
+            delta = abs((item.get('duration') or 0) - duration)
+            if delta > 8 or not words or not all(w in name for w in words):
+                continue
+            if artists and not all(w in name or w in channel for w in artists):
+                continue
+            if any(w in name and w not in title.casefold() for w in
+                   ('cover', 'karaoke', 'reaction', 'instrumental', 'slowed', 'sped up', 'remix')):
+                continue
+            if item.get('id') and item['id'] not in tried:
+                score = delta - 5 * ('official' in name) - 5 * ('video' in name)
+                candidates.append((score, item['id']))
+        for _, key in sorted(candidates)[:2]:
+            tried.add(key)
+            try:
+                url = lookup(hour, '-f', 'bv[height<=480][protocol=https]/b[protocol=https]', '-g',
+                             'https://www.youtube.com/watch?v=' + key).strip()
+                if url.startswith('https://'):
+                    yield url
+            except subprocess.SubprocessError:
+                continue
 
 
 class Media:
@@ -98,10 +114,10 @@ class Media:
         artist = (meta.get('xesam:artist') or [''])[0]
         duration = meta.get('mpris:length', 0) / 1e6
         if key[1]:
-            self.video_status = 'Finding video…'
+            self.video_status = 'Finding video...'
             threading.Thread(target=self.play, args=(self.generation, title, artist, duration), daemon=True).start()
-        if key[2]:
-            self.lyric_status = 'Finding lyrics…'
+        if key[1] or key[2]:
+            self.lyric_status = 'Finding lyrics...'
             threading.Thread(target=self.fetch, args=(self.generation, title, artist,
                              meta.get('xesam:album', ''), duration), daemon=True).start()
 
@@ -113,13 +129,27 @@ class Media:
             lines = []
         if generation == self.generation:
             self.lines = lines
-            self.lyric_status = 'No timed lyrics'
+            self.lyric_status = ''
 
     def play(self, generation, *args):
         try:
-            url = video(*args, int(time.time() // 3600))
-            if generation != self.generation:
-                return
+            for url in video(*args, int(time.time() // 3600)):
+                if generation != self.generation:
+                    return
+                self.decode(generation, url)
+                if generation != self.generation:
+                    return
+                self.frame = None
+                if self.position() >= args[2] - 2:
+                    break
+        except Exception as error:
+            print('Video:', type(error).__name__, flush=True)
+        if generation == self.generation:
+            self.frame = None
+            self.video_status = ''
+
+    def decode(self, generation, url):
+        try:
             start = self.position()
             command = ['ffmpeg', '-nostdin', '-loglevel', 'error', '-rw_timeout', '8000000',
                        '-ss', str(start), '-i', url, '-an', '-vf',
@@ -146,11 +176,8 @@ class Media:
                                 self.frame = frame
                 finally:
                     proc.kill()
-        except Exception as error:
-            print('Video:', type(error).__name__, flush=True)
-        if generation == self.generation:
-            self.frame = None
-            self.video_status = 'Video unavailable'
+        except OSError as error:
+            print('Decoder:', type(error).__name__, flush=True)
 
     def render(self, pane):
         image = self.frame
@@ -170,10 +197,10 @@ class Media:
         return b''
 
     def caption(self, pane):
-        if pane not in (3, 4):
+        if pane not in (3, 4) and (self.frame is not None or self.video_status):
             return ''
         lines = self.lines
         if not lines:
-            return self.lyric_status
+            return self.lyric_status if pane == 3 or self.frame is not None else ''
         index = bisect.bisect_right(lines, self.position(), key=lambda row: row[0]) - 1
         return lines[index][1] if index >= 0 else ''

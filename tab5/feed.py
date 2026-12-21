@@ -107,10 +107,17 @@ def stream(fd, cava, player):
             pending = b''
             previous = None
         status = media.video_status if pane != 3 and media.frame is None else ''
-        text = (status, media.caption(pane))
+        caption = media.caption(pane)
+        # Above the spectrum on pane 2, centered on the other video panes.
+        if pane != 3 and media.frame is None and not status:
+            status, caption = caption, ''
+        text = (status, caption, pane != 3 and media.frame is None)
         if text != previous:
             for tag, value in zip(('S', 'L'), text):
                 clean = ' '.join(value.split())[:180]
+                # A nonempty status clears the last video buffer on the device.
+                if tag == 'S' and text[2] and not clean:
+                    clean = ' '
                 os.write(fd, f'{tag}{pane}{clean}\n'.encode())
             previous = text
         if not pending and (ready or time.monotonic() - sent > 1):
