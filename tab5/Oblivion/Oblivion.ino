@@ -331,22 +331,13 @@ void loop() {
   lastFrame = now;
   M5.update();
   auto t = M5.Touch.getDetail();
-  static int pending = -1;
-  static uint32_t tapped;
-  if (pending >= 0 && now - tapped > 300) {
-    if (connected) Serial.println("PTN"[pending]);
-    pending = -1;
-  }
   if (t.wasPressed()) {
-    if (pending >= 0) {
-      pending = -1;
+    int x = t.x - controlsX;
+    if (t.y >= 42 && t.y < 154 && x >= 0 && x < 398 && x % 137 < 124) {
+      if (connected) Serial.println("PTN"[x / 137]);
+    } else {
       pane = (pane + 1) % 5;
       drawPane();
-    } else {
-      tapped = now;
-      int x = t.x - controlsX;
-      pending = t.y >= 42 && t.y < 154 && x >= 0 && x < 398 && x % 137 < 124
-                    ? x / 137 : 1;
     }
   }
   if (now - lastMeta > 3000)

@@ -1,6 +1,6 @@
 # Tab5 media panes on Linux
 
-Double tap anywhere within 300 ms to cycle through FFT, FFT over video, video, FFT with lyrics, and video with lyrics. A single tap toggles Spotify except on previous and next. The top strip stays outside the video. The device starts on the original FFT pane.
+Tap anywhere outside the playback buttons once to cycle through FFT, FFT over video, video, FFT with lyrics, and video with lyrics. Only the center button pauses or resumes Spotify. The top strip stays outside the video. The device starts on the original FFT pane.
 
 Use the updated firmware and Linux feed together. In addition to the base feed dependencies, install `yt-dlp`, `ffmpeg`, and Pillow for the Python interpreter running the service. Alternatively install Pillow locally with `uv pip install --python /usr/bin/python --target ~/.local/lib/oblivion-tab5 pillow`. Run `/usr/bin/python -m unittest test_media` from this directory.
 
