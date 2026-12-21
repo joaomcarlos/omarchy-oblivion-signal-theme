@@ -213,7 +213,8 @@ void caption(lgfx::LGFXBase &surface, const String &text, int y, uint32_t color)
   if (!text.length()) return;
   surface.setFont(&fonts::FreeSansBold24pt7b);
   surface.setTextSize(1);
-  float scale = min(1.f, 1216.f / max(1, (int)surface.textWidth(text)));
+  float available = pane == 3 ? 620.f : 1216.f;
+  float scale = min(1.f, available / max(1, (int)surface.textWidth(text)));
   surface.setTextSize(scale);
   int x = (1280 - surface.textWidth(text)) / 2;
   surface.setTextColor(bg);
@@ -325,11 +326,10 @@ void drawPane() {
   lyric = statusText = "";
   frameCount = videoCount = 0;
   lastReport = millis();
-  graphHeight = baseline - (pane == 3 ? 302 : 260);
-  // The column sprite keeps its original height. Offset its origin for lyrics.
+  graphHeight = baseline - 260;
   lcd.fillRect(0, 184, lcd.width(), lcd.height()-184, bg);
   Serial.printf("V%d\n", pane);
-  if (pane > 1) {
+  if (pane == 2 || pane == 4) {
     label(440, 425, "Loading...", 3, muted, 400);
     return;
   }
@@ -419,7 +419,12 @@ void loop() {
   if (now - lastMeta > 3000)
     track("");
   if (pane) {
-    if (repaint) {
+    if (repaint && pane == 3) {
+      repaint = false;
+      // Only the center of the FFT heading changes between lyric lines.
+      lcd.fillRect(324, 184, 632, 66, bg);
+      caption(lcd, lyric.length() ? lyric : statusText, 191, lyric.length() ? ice : muted);
+    } else if (repaint) {
       repaint = false;
       if (hasVideo) {
         if (pane == 4) cacheLyric();
@@ -438,12 +443,12 @@ void loop() {
         lcd.drawCenterString(statusText, 655, 211);
       } else caption(lcd, statusText, 410, muted);
       if (!hasVideo || pane != 4 || !lyricMask.getBuffer())
-        caption(lcd, lyric, pane == 3 ? 210 : 630, ice);
+        caption(lcd, lyric, 630, ice);
       for (int i = 0; i < 48; ++i) oldCap[i] = -1;
     }
     if (now - lastReport >= 2000) {
       float rate = 1000.f / (now - lastReport);
-      if (pane == 1 && hasVideo) {
+      if (pane == 3 || (pane == 1 && hasVideo)) {
         int hits = 0;
         for (int y = 260; y <= baseline; y += 50)
           hits += lcd.readPixel(24, y) == lgfx::color565(23, 40, 54);
@@ -483,7 +488,7 @@ void loop() {
     } else {
       column.fillScreen(bg);
     }
-    if (pane <= 1) for (int y = 10; y <= graphHeight + 10; y += 50)
+    for (int y = 10; y <= graphHeight + 10; y += 50)
       column.drawFastHLine(0, y, 18, grid);
     for (int pos = 0; pos < h; pos += 10)
       column.fillRect(0, graphHeight + 10 - pos - min(6, h - pos), 18,
@@ -514,7 +519,7 @@ void loop() {
     snprintf(buf, sizeof(buf), "PEAK  %02d   %3d%%", selected + 1,
              int(roundf(peak[strongest] * 100)));
     int width = strlen(buf) * 18;
-    if (pane <= 1) {
+    {
       int x = lcd.width() - margin - width;
       fftLabel(x, fftTitleY, buf, 3, hot, width);
       if (hasVideo && peakStrip.getBuffer()) {
