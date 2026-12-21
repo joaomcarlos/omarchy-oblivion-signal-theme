@@ -213,8 +213,7 @@ void caption(lgfx::LGFXBase &surface, const String &text, int y, uint32_t color)
   if (!text.length()) return;
   surface.setFont(&fonts::FreeSansBold24pt7b);
   surface.setTextSize(1);
-  float available = pane == 3 ? 620.f : 1216.f;
-  float scale = min(1.f, available / max(1, (int)surface.textWidth(text)));
+  float scale = min(1.f, 1216.f / max(1, (int)surface.textWidth(text)));
   surface.setTextSize(scale);
   int x = (1280 - surface.textWidth(text)) / 2;
   surface.setTextColor(bg);
@@ -326,7 +325,7 @@ void drawPane() {
   lyric = statusText = "";
   frameCount = videoCount = 0;
   lastReport = millis();
-  graphHeight = baseline - 260;
+  graphHeight = baseline - (pane == 3 ? 310 : 260);
   lcd.fillRect(0, 184, lcd.width(), lcd.height()-184, bg);
   Serial.printf("V%d\n", pane);
   if (pane == 2 || pane == 4) {
@@ -353,7 +352,7 @@ void fftLabel(int x, int y, const String &text, int size, uint32_t color, int wi
 void drawFFTLabels() {
   lcd.drawFastHLine(24, 183, contentWidth, grid);
   fftLabel(24, fftTitleY, "FFT  /  48 BANDS", 3, ice, 480);
-  for (int y = 260; y <= baseline; y += 50)
+  for (int y = baseline - graphHeight; y <= baseline; y += 50)
     lcd.drawFastHLine(24, y, contentWidth, grid);
   for (int i = 0; i < 48; i++) {
     oldCap[i] = -1;
@@ -421,10 +420,11 @@ void loop() {
   if (pane) {
     if (repaint && pane == 3) {
       repaint = false;
-      // Only the center of the FFT heading changes between lyric lines.
-      lcd.setClipRect(324, 198, 632, 62);
-      lcd.fillRect(324, 198, 632, 62, bg);
-      caption(lcd, lyric.length() ? lyric : statusText, 205, lyric.length() ? ice : muted);
+      const int top = fftTitleY + 32;
+      const int height = baseline - graphHeight - top;
+      lcd.setClipRect(0, top, lcd.width(), height);
+      lcd.fillRect(0, top, lcd.width(), height, bg);
+      caption(lcd, lyric.length() ? lyric : statusText, top + 8, lyric.length() ? ice : muted);
       lcd.clearClipRect();
     } else if (repaint) {
       repaint = false;
@@ -452,9 +452,9 @@ void loop() {
       float rate = 1000.f / (now - lastReport);
       if (pane == 3 || (pane == 1 && hasVideo)) {
         int hits = 0;
-        for (int y = 260; y <= baseline; y += 50)
+        for (int y = baseline - graphHeight; y <= baseline; y += 50)
           hits += lcd.readPixel(24, y) == lgfx::color565(23, 40, 54);
-        Serial.printf("RATE grid=%d/8\n", hits);
+        Serial.printf("RATE grid=%d/%d\n", hits, graphHeight / 50 + 1);
       }
       Serial.printf("V%d\nRATE pane=%d fft=%.1f video=%.1f audio=%d\n", pane, pane+1,
                     frameCount * rate, videoCount * rate, now - lastAudio < 350);
