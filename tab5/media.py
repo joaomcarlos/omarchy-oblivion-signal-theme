@@ -14,7 +14,7 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 sys.path.append(str(Path.home() / '.local/lib/oblivion-tab5'))
-from PIL import Image, ImageOps
+from PIL import Image, ImageChops, ImageOps, ImageStat
 
 SIZE = (640, 264)
 FPS = 20
@@ -36,24 +36,49 @@ def lookup(hour, *args):
                                     '--no-playlist', *args], timeout=12, text=True)
 
 
+def source_rank(item, artist, duration):
+    name = item['title'].casefold()
+    channel = (item.get('channel') or item.get('uploader') or '').casefold()
+    compact = lambda s: re.sub(r'[^\w]', '', s.casefold())
+    owner = compact(channel) in {compact(artist) + suffix for suffix in ('', 'vevo', 'official', 'music')}
+    verified = bool(item.get('channel_is_verified'))
+    if channel.endswith(' - topic') or re.search(r'\b(audio only|official audio|full album|art track)\b', name):
+        return None
+    alternate = re.search(r'\b(visuali[sz]er|lyrics?|live|performance|concert|fan made)\b', name)
+    official = not alternate and (re.search(r'\bofficial (music )?video\b', name) or
+                                  (owner and verified))
+    delta = abs((item.get('duration') or 0) - duration)
+    if delta > (min(30, duration * .12) if official else 8):
+        return None
+    if official and owner:
+        tier = 0
+    elif official and verified:
+        tier = 1
+    elif owner or (verified and 'official' in name):
+        tier = 2
+    else:
+        tier = 3
+    labelled = re.search(r'\bofficial (music )?video\b', name)
+    return tier, bool(alternate), not labelled, not verified, delta
+
+
 def video(title, artist, duration, hour):
     # Keep version names in the first query. Strip credits and release tags on retry.
     short = re.split(r'\s*[(\[]|\s+-\s+|\s+feat\.', title, flags=re.I)[0].strip() or title
     words = re.findall(r'\w+', short.casefold())
     artists = re.findall(r'\w+', artist.casefold())
     tried = set()
-    for query in (f'{artist} {title} official music video', f'{artist} {short}'):
+    candidates = {}
+    for attempt, query in enumerate((f'{artist} {title} official music video', f'{artist} {short}')):
         try:
             results = lookup(hour, '--flat-playlist', '-j', f'ytsearch10:{query}')
         except subprocess.SubprocessError:
-            continue
-        candidates = []
+            results = ''
         for row in results.splitlines():
             item = json.loads(row)
             name = (item.get('title') or '').casefold()
             channel = (item.get('channel') or item.get('uploader') or '').casefold()
-            delta = abs((item.get('duration') or 0) - duration)
-            if delta > 8 or not words or not all(w in name for w in words):
+            if not words or not all(w in name for w in words):
                 continue
             if artists and not all(w in name or w in channel for w in artists):
                 continue
@@ -61,17 +86,41 @@ def video(title, artist, duration, hour):
                    ('cover', 'karaoke', 'reaction', 'instrumental', 'slowed', 'sped up', 'remix')):
                 continue
             if item.get('id') and item['id'] not in tried:
-                score = delta - 5 * ('official' in name) - 5 * ('video' in name)
-                candidates.append((score, item['id']))
-        for _, key in sorted(candidates)[:2]:
+                rank = source_rank(item, artist, duration)
+                if rank is not None:
+                    candidates[item['id']] = rank
+        # Give the simplified search a chance before settling for a visualizer.
+        for key in sorted(candidates, key=candidates.get):
+            if key in tried or (not attempt and candidates[key][0] > 1):
+                continue
+            if len(tried) >= 4:
+                return
             tried.add(key)
             try:
                 url = lookup(hour, '-f', 'bv[height<=480][protocol=https]/b[protocol=https]', '-g',
                              'https://www.youtube.com/watch?v=' + key).strip()
                 if url.startswith('https://'):
+                    print('YouTube candidate', key, 'tier', candidates[key][0], flush=True)
                     yield url
             except subprocess.SubprocessError:
                 continue
+
+
+class MotionCheck:
+    def __init__(self):
+        self.previous = None
+        self.sampled = self.changed = -1
+
+    def frozen(self, frame, position):
+        # Sample playback time, so pauses and decoder stalls cannot trigger a skip.
+        if position - self.sampled < .5:
+            return False
+        self.sampled = position
+        sample = frame.resize((48, 20)).convert('L')
+        if self.previous is None or ImageStat.Stat(ImageChops.difference(sample, self.previous)).mean[0] > 1:
+            self.previous = sample
+            self.changed = position
+        return position - self.changed >= 8
 
 
 class Media:
@@ -161,6 +210,7 @@ class Media:
                         return
                     self.decoder = proc
                     index = 0
+                    motion = MotionCheck()
                     while generation == self.generation:
                         when = start + index / FPS
                         if when > self.position():
@@ -172,6 +222,9 @@ class Media:
                         index += 1
                         if when >= self.position() - .15:
                             frame = Image.frombytes('RGB', SIZE, raw)
+                            if motion.frozen(frame, when):
+                                print('Static video, trying next source', flush=True)
+                                break
                             if generation == self.generation:
                                 self.frame = frame
                 finally:

@@ -3,7 +3,7 @@ import io
 import unittest
 from unittest.mock import patch
 
-from media import Media, SIZE, video
+from media import Media, MotionCheck, SIZE, source_rank, video
 from PIL import Image
 
 
@@ -32,6 +32,25 @@ class PaneTest(unittest.TestCase):
         media.update(0, props)
         self.assertIsNone(media.key)
         self.assertEqual(worker.call_count, 6)
+
+    def test_official_video_beats_exact_length_visualizer(self):
+        def rank(title, channel, seconds, verified=True):
+            return source_rank(dict(title=title, channel=channel, duration=seconds,
+                                    channel_is_verified=verified), 'Muse', 301.825)
+        official = rank('MUSE - Cryogen (Official Music Video)', 'Muse', 311)
+        self.assertLess(official, rank('MUSE - Cryogen (Official Visualiser)', 'Muse', 302))
+        self.assertLess(official, rank('Muse - Cryogen (Official Video)', 'Fan', 302, False))
+        self.assertIsNone(rank('Cryogen', 'Muse - Topic', 302))
+        self.assertIsNone(rank('Muse - Cryogen (Official Audio)', 'Muse', 302))
+        self.assertIsNone(rank('Muse - Cryogen (Official Video)', 'Muse', 420))
+
+    def test_still_frames_use_playback_time(self):
+        check = MotionCheck()
+        still = Image.new('RGB', SIZE, 'red')
+        for t in (10, 10, 10, 17):
+            self.assertFalse(check.frozen(still, t))
+        self.assertTrue(check.frozen(still, 18))
+        self.assertFalse(check.frozen(Image.new('RGB', SIZE, 'blue'), 19))
 
     @patch('media.lookup')
     def test_shorter_query_and_artist_match(self, lookup):
