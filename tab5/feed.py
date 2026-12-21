@@ -25,7 +25,7 @@ def metadata(player):
     artist = ", ".join(meta.get("xesam:artist", []))
     playing = int(props.get("PlaybackStatus") == "Playing")
     clean = lambda s: " ".join(s.split())[:80]
-    return f"M{playing}\t{clean(title)}\t{clean(artist)}\n".encode()
+    return props, f"M{playing}\t{clean(title)}\t{clean(artist)}\n".encode()
 
 
 def spectrum(line):
@@ -41,6 +41,10 @@ def stream(fd, cava, player):
     sel.register(cava.stdout, selectors.EVENT_READ)
     incoming = b""
     refresh = 0
+    pane = 0
+    media = None
+    ready = True
+    sent = 0
     while True:
         for key, _ in sel.select(.1):
             if key.fd == fd:
@@ -51,7 +55,19 @@ def stream(fd, cava, player):
                 while b"\n" in incoming:
                     msg, incoming = incoming.split(b"\n", 1)
                     msg = msg.strip()
-                    if msg in ACTIONS:
+                    if msg in (b'V0', b'V1', b'V2', b'V3', b'V4') or msg.startswith(b'FPS '):
+                        requested = 0 if msg.startswith(b'FPS ') else int(msg[1:])
+                        if requested != pane:
+                            if media is None:
+                                from media import Media
+                                media = Media()
+                            pane = requested
+                            refresh = 0
+                            ready = True
+                            print('Pane', pane + 1, flush=True)
+                    if msg == b'K':
+                        ready = True
+                    elif msg in ACTIONS:
                         try:
                             player.call_sync(ACTIONS[msg], None, Gio.DBusCallFlags.NONE, 500, None)
                         except GLib.Error as error:
@@ -64,14 +80,27 @@ def stream(fd, cava, player):
                 line = cava.stdout.readline()
                 if not line:
                     raise RuntimeError("CAVA stopped")
-                os.write(fd, spectrum(line))
+                fft = spectrum(line)
+                if pane and fft:
+                    media.bands = bytes.fromhex(fft[1:].decode())
+                elif not pane:
+                    os.write(fd, fft)
         if time.monotonic() >= refresh:
             try:
-                packet = metadata(player)
+                props, packet = metadata(player)
             except GLib.Error:
-                packet = b"M\n"
+                props, packet = {}, b"M\n"
+            if media:
+                media.update(pane, props)
             os.write(fd, packet)
-            refresh = time.monotonic() + .5
+            refresh = time.monotonic() + (.25 if pane else .5)
+        elapsed = time.monotonic() - sent
+        if pane and (ready and elapsed >= 1/12 or elapsed > 1):
+            data = memoryview(media.render(pane))
+            while data:
+                data = data[os.write(fd, data):]
+            sent = time.monotonic()
+            ready = False
 
 
 if __name__ == "__main__":

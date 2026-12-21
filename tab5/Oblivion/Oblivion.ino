@@ -1,7 +1,13 @@
 #include <M5Unified.h>
 
 auto &lcd = M5.Display;
-M5Canvas column(&lcd);
+#include <mbedtls/base64.h>
+M5Canvas column(&lcd), picture(&lcd);
+int pane;
+char encoded[32768];
+uint8_t jpeg[24576];
+size_t used;
+bool receiving;
 // M5GFX treats signed integers as RGB565 and uint32_t as RGB888.
 constexpr uint32_t bg = 0x080d14u, grid = 0x172836u, ice = 0xb7d9edu,
                    muted = 0x5886a0u, hot = 0xff7549u;
@@ -71,7 +77,10 @@ void track(String data) {
 }
 
 void receiveFrame(uint32_t now) {
-  if (line.startsWith("M")) {
+  if (line.length() == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '4') {
+    pane = line[1] - '0';
+    drawPane();
+  } else if (line.startsWith("M")) {
     lastMeta = now;
     track(line.substring(1));
   } else if (line.length() == 97 && line[0] == 'F') {
@@ -85,6 +94,7 @@ void receiveFrame(uint32_t now) {
 
 void setup() {
   M5.begin();
+  Serial.setRxBufferSize(32768);
   Serial.begin(115200);
   lcd.setRotation(3);
   if (lcd.width() < lcd.height())
@@ -99,6 +109,19 @@ void setup() {
   lcd.setTextWrap(false);
   metadata = "?";
   track("");
+  line.reserve(800);
+  picture.setColorDepth(16);
+  picture.createSprite(320, 132);
+  drawPane();
+}
+
+void drawPane() {
+  lcd.fillRect(0, 184, lcd.width(), lcd.height()-184, bg);
+  Serial.printf("V%d\n", pane);
+  if (pane) {
+    label(440, 425, "Loading...", 3, muted, 400);
+    return;
+  }
   lcd.drawFastHLine(24, 183, contentWidth, grid);
   label(24, 207, "FFT  /  48 BANDS", 3, ice, 480);
   for (int y = 260; y <= baseline; y += 50)
@@ -109,17 +132,34 @@ void setup() {
       label(bandX(i), lcd.height() - margin - 16, i ? String(i + 1) : "01", 2,
             muted, 24);
   }
-  line.reserve(400);
 }
 
 void loop() {
   uint32_t now = millis();
-  while (Serial.available()) {
-    char ch = Serial.read();
-    if (ch == '\n') {
+  static uint8_t input[2048];
+  int count = min<int>(Serial.available(), sizeof input);
+  if (count > 0) count = Serial.read(input, count);
+  for (int n = 0; n < count; ++n) {
+    char ch = input[n];
+    if (receiving) {
+      if (ch == '\n') {
+        receiving = false;
+        size_t length = 0;
+        if (pane && used > 1 && encoded[0] == '0' + pane &&
+            !mbedtls_base64_decode(jpeg, sizeof jpeg, &length,
+                                   (unsigned char*)encoded + 1, used - 1) &&
+            picture.drawJpg(jpeg, length)) {
+          picture.pushRotateZoom(640, 452, 0, 4.f, 4.f);
+          Serial.println("K");
+        } else Serial.println("Invalid frame");
+      } else if (used < sizeof encoded) encoded[used++] = ch;
+    } else if (ch == 'J' && !line.length()) {
+      receiving = true;
+      used = 0;
+    } else if (ch == '\n') {
       receiveFrame(now);
       line = "";
-    } else if (line.length() < 400)
+    } else if (line.length() < 800)
       line += ch;
   }
   if (now - lastFrame < 16) {
@@ -130,20 +170,33 @@ void loop() {
   lastFrame = now;
   M5.update();
   auto t = M5.Touch.getDetail();
-  static int pressed = -1;
-  if (connected && t.wasPressed() && t.y >= 42 && t.y < 154 &&
-      t.x >= controlsX && t.x < controlsX + 398 &&
-      (t.x - controlsX) % 137 < 124) {
-    pressed = (t.x - controlsX) / 137;
-    button(pressed, true);
-    Serial.println("PTN"[pressed]);
+  static int pending = -1;
+  static uint32_t tapped;
+  if (pending >= 0 && now - tapped > 300) {
+    if (connected) Serial.println("PTN"[pending]);
+    pending = -1;
   }
-  if (pressed >= 0 && !t.isPressed()) {
-    button(pressed);
-    pressed = -1;
+  if (t.wasPressed()) {
+    if (pending >= 0) {
+      pending = -1;
+      pane = (pane + 1) % 5;
+      drawPane();
+    } else {
+      tapped = now;
+      int x = t.x - controlsX;
+      pending = t.y >= 42 && t.y < 154 && x >= 0 && x < 398 && x % 137 < 124
+                    ? x / 137 : 1;
+    }
   }
   if (now - lastMeta > 3000)
     track("");
+  if (pane) {
+    if (now - lastReport >= 1000) {
+      Serial.printf("V%d\n", pane);
+      lastReport = now;
+    }
+    return;
+  }
   float rise = 1 - expf(-dt / .032f), fall = 1 - expf(-dt / .115f);
   int strongest = 0;
   lcd.startWrite();
