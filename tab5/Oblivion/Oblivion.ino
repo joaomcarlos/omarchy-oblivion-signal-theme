@@ -79,9 +79,10 @@ void receiveFrame(uint32_t now) {
 void setup() {
   M5.begin();
   Serial.begin(115200);
-  lcd.setRotation(1);
+  lcd.setRotation(3);
   if (lcd.width() < lcd.height())
-    lcd.setRotation(0);
+    lcd.setRotation(2);
+  lcd.invertDisplay(!lcd.getInvert());
   column.setColorDepth(16);
   column.createSprite(18, 360);
   lcd.fillScreen(bg);
