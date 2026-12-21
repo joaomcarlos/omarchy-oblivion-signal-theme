@@ -48,7 +48,7 @@ void paintVideo() {
   auto src = (uint16_t*)front->getBuffer();
   uint16_t tile[16][32];
   int begin = videoX;
-  int end = pane == 1 ? min(640, begin + 32) : 640;
+  int end = pane == 1 ? min(640, begin + 80) : 640;
   for (int x = begin; x < end; x += 16) {
     for (int y = 0; y < 264; y += 16) {
       int rows = min(16, 264-y);
@@ -280,8 +280,10 @@ void loop() {
     } else if (line.length() < 1600)
       line += ch;
   }
-  // Spend spare loop time on one background strip. Never wait for video.
-  if (pane == 1 && hasVideo && videoX < 640 && now - lastFrame < 13) {
+  // Bound video work to one strip per spectrum tick, even under sustained load.
+  static uint32_t stripTick;
+  if (pane == 1 && hasVideo && videoX < 640 && stripTick != lastFrame) {
+    stripTick = lastFrame;
     int left = videoX * 2;
     paintVideo();
     for (int i = 0; i < 48; ++i)
@@ -301,7 +303,7 @@ void loop() {
     Serial.println("K");
   }
   if (now - lastFrame < 16) {
-    if (pane != 1 || !hasVideo || videoX == 640 || now - lastFrame >= 13) delay(1);
+    delay(1);
     return;
   }
   float dt = min<uint32_t>(100, now - lastFrame) / 1000.f;
@@ -371,9 +373,11 @@ void loop() {
       auto src = (uint16_t*)front->getBuffer();
       auto dst = (uint16_t*)column.getBuffer();
       int top = graphHeight + 10 - max(max(h, cap), max(oldHeight[i], oldCap[i]));
-      for (int y = top; y < graphHeight + 60; ++y) {
-        auto row = src + ((250 + y - 188) / 2) * 640;
-        for (int j = 0; j < 18; ++j) dst[18*y+j] = row[(x+j)/2];
+      for (int y = top & ~1; y < graphHeight + 60; y += 2) {
+        auto row = src + ((62 + y) / 2) * 640;
+        auto out = dst + 18*y;
+        for (int j = 0; j < 18; ++j) out[j] = row[(x+j)/2];
+        memcpy(out+18, out, 36);
       }
     } else {
       column.fillScreen(bg);
