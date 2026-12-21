@@ -2,15 +2,16 @@
 
 auto &lcd = M5.Display;
 M5Canvas column(&lcd);
-constexpr int bg = 0x080d14, grid = 0x172836, ice = 0xb7d9ed, muted = 0x5886a0,
-              hot = 0xff7549;
+// M5GFX treats signed integers as RGB565 and uint32_t as RGB888.
+constexpr uint32_t bg = 0x080d14u, grid = 0x172836u, ice = 0xb7d9edu,
+                   muted = 0x5886a0u, hot = 0xff7549u;
 float target[48], level[48], peak[48];
 uint32_t hold[48], lastAudio, lastMeta, lastFrame, lastLabel, lastReport;
 int frameCount, selected = -1, oldHeight[48], oldCap[48];
 String line, metadata;
 bool playing, connected;
 
-void label(int x, int y, String s, int size, int color, int width) {
+void label(int x, int y, String s, int size, uint32_t color, int width) {
   lcd.fillRect(x, y, width, size * 8, bg);
   lcd.setTextSize(size);
   lcd.setTextColor(color, bg);
@@ -24,9 +25,10 @@ void label(int x, int y, String s, int size, int color, int width) {
 }
 
 void button(int i, bool pressed = false) {
-  int x = 766 + i * 137, c = pressed ? hot : connected ? ice : muted;
-  lcd.fillRect(x, 42, 124, 112, pressed ? 0x37211e : 0x101b26);
-  lcd.drawRect(x, 42, 124, 112, pressed ? hot : 0x345268);
+  int x = 766 + i * 137;
+  uint32_t c = pressed ? hot : connected ? ice : muted;
+  lcd.fillRect(x, 42, 124, 112, pressed ? 0x37211eu : 0x101b26u);
+  lcd.drawRect(x, 42, 124, 112, pressed ? hot : 0x345268u);
   x += 62;
   if (i == 1 && playing) {
     for (int dx : {-14, 6})
@@ -82,7 +84,6 @@ void setup() {
   lcd.setRotation(3);
   if (lcd.width() < lcd.height())
     lcd.setRotation(2);
-  lcd.invertDisplay(!lcd.getInvert());
   column.setColorDepth(16);
   column.createSprite(18, 360);
   lcd.fillScreen(bg);
@@ -157,7 +158,7 @@ void loop() {
       column.fillRect(0, 310 - pos - min(6, h - pos), 18, min(6, h - pos),
                       accent ? hot : ice);
       if (pos < 50)
-        column.fillRect(0, 314 + pos, 18, 4, accent ? 0x893e2a : 0x315369);
+        column.fillRect(0, 314 + pos, 18, 4, accent ? 0x893e2au : 0x315369u);
     }
     if (cap > 0)
       column.fillRect(0, 310 - cap, 18, 2, accent ? hot : ice);
@@ -182,9 +183,10 @@ void loop() {
   }
   frameCount++;
   if (now - lastReport >= 2000) {
-    Serial.printf("FPS %.1f audio=%d spotify=%d peak=%d\n",
+    Serial.printf("FPS %.1f audio=%d spotify=%d peak=%d bg565=%04x\n",
                   1000.f * frameCount / (now - lastReport),
-                  now - lastAudio < 350, connected, selected + 1);
+                  now - lastAudio < 350, connected, selected + 1,
+                  lcd.readPixel(5, 5));
     lastReport = now;
     frameCount = 0;
   }
