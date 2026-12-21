@@ -165,12 +165,14 @@ void loop() {
     column.fillScreen(bg);
     for (int y = 10; y <= graphHeight + 10; y += 50)
       column.drawFastHLine(0, y, 18, grid);
-    for (int pos = 0; pos < h; pos += 10) {
+    for (int pos = 0; pos < h; pos += 10)
       column.fillRect(0, graphHeight + 10 - pos - min(6, h - pos), 18,
                       min(6, h - pos), accent ? hot : ice);
-      if (pos < 50)
-        column.fillRect(0, graphHeight + 14 + pos, 18, 4,
-                        accent ? 0x893e2au : 0x315369u);
+    int reflection = roundf(level[i] * 50);
+    for (int pos = 0; pos < reflection; pos += 10) {
+      int rh = min(4, max(1, int(roundf((reflection - pos) * .4f))));
+      column.fillRect(0, graphHeight + 14 + pos, 18, rh,
+                      accent ? 0x893e2au : 0x315369u);
     }
     if (cap > 0)
       column.fillRect(0, graphHeight + 10 - cap, 18, 2, accent ? hot : ice);
