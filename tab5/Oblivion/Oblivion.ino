@@ -24,8 +24,13 @@ void label(int x, int y, String s, int size, uint32_t color, int width) {
   lcd.drawString(s, x, y);
 }
 
+constexpr int margin = 24;
+int contentWidth, controlsX, baseline, graphHeight;
+
+int bandX(int i) { return margin + i * (contentWidth - 24) / 47; }
+
 void button(int i, bool pressed = false) {
-  int x = 766 + i * 137;
+  int x = controlsX + i * 137;
   uint32_t c = pressed ? hot : connected ? ice : muted;
   lcd.fillRect(x, 42, 124, 112, pressed ? 0x37211eu : 0x101b26u);
   lcd.drawRect(x, 42, 124, 112, pressed ? hot : 0x345268u);
@@ -49,7 +54,7 @@ void track(String data) {
   playing = data.startsWith("1");
   int split = data.indexOf('\t', 2);
   String title = connected ? data.substring(2, split) : "Waiting for Spotify";
-  label(24, 22,
+  label(24, 24,
         playing     ? "SPOTIFY   /   PLAYING"
         : connected ? "SPOTIFY   /   PAUSED"
                     : "SPOTIFY   /   OFFLINE",
@@ -84,20 +89,25 @@ void setup() {
   lcd.setRotation(3);
   if (lcd.width() < lcd.height())
     lcd.setRotation(2);
+  contentWidth = lcd.width() - 2 * margin;
+  controlsX = lcd.width() - margin - (2 * 137 + 124);
+  baseline = lcd.height() - margin - 86;
+  graphHeight = baseline - 260;
   column.setColorDepth(16);
-  column.createSprite(18, 360);
+  column.createSprite(18, graphHeight + 60);
   lcd.fillScreen(bg);
   lcd.setTextWrap(false);
   metadata = "?";
   track("");
-  lcd.drawFastHLine(24, 183, 1152, grid);
+  lcd.drawFastHLine(24, 183, contentWidth, grid);
   label(24, 207, "FFT  /  48 BANDS", 3, ice, 480);
-  for (int y = 260; y <= 560; y += 50)
-    lcd.drawFastHLine(24, y, 1152, grid);
+  for (int y = 260; y <= baseline; y += 50)
+    lcd.drawFastHLine(24, y, contentWidth, grid);
   for (int i = 0; i < 48; i++) {
     oldCap[i] = -1;
     if (!i || (i + 1) % 12 == 0)
-      label(24 + i * 24, 628, i ? String(i + 1) : "01", 2, muted, 24);
+      label(bandX(i), lcd.height() - margin - 16, i ? String(i + 1) : "01", 2,
+            muted, 24);
   }
   line.reserve(400);
 }
@@ -121,9 +131,10 @@ void loop() {
   M5.update();
   auto t = M5.Touch.getDetail();
   static int pressed = -1;
-  if (connected && t.wasPressed() && t.y >= 42 && t.y < 154 && t.x >= 766 &&
-      t.x < 1177 && (t.x - 766) % 137 < 124) {
-    pressed = (t.x - 766) / 137;
+  if (connected && t.wasPressed() && t.y >= 42 && t.y < 154 &&
+      t.x >= controlsX && t.x < controlsX + 398 &&
+      (t.x - controlsX) % 137 < 124) {
+    pressed = (t.x - controlsX) / 137;
     button(pressed, true);
     Serial.println("PTN"[pressed]);
   }
@@ -146,25 +157,26 @@ void loop() {
       peak[i] = max(level[i], peak[i] - dt);
     if (peak[i] > peak[strongest])
       strongest = i;
-    int h = roundf(level[i] * 300), cap = roundf(peak[i] * 300);
+    int h = roundf(level[i] * graphHeight), cap = roundf(peak[i] * graphHeight);
     if (h == oldHeight[i] && cap == oldCap[i] && selected != i)
       continue;
-    int x = 27 + 24 * i;
+    int x = bandX(i) + 3;
     bool accent = i == selected;
     column.fillScreen(bg);
-    for (int y = 10; y <= 310; y += 50)
+    for (int y = 10; y <= graphHeight + 10; y += 50)
       column.drawFastHLine(0, y, 18, grid);
     for (int pos = 0; pos < h; pos += 10) {
-      column.fillRect(0, 310 - pos - min(6, h - pos), 18, min(6, h - pos),
-                      accent ? hot : ice);
+      column.fillRect(0, graphHeight + 10 - pos - min(6, h - pos), 18,
+                      min(6, h - pos), accent ? hot : ice);
       if (pos < 50)
-        column.fillRect(0, 314 + pos, 18, 4, accent ? 0x893e2au : 0x315369u);
+        column.fillRect(0, graphHeight + 14 + pos, 18, 4,
+                        accent ? 0x893e2au : 0x315369u);
     }
     if (cap > 0)
-      column.fillRect(0, 310 - cap, 18, 2, accent ? hot : ice);
+      column.fillRect(0, graphHeight + 10 - cap, 18, 2, accent ? hot : ice);
     // Transfer only rows containing the previous or current signal.
     int extent = max(max(h, cap), max(oldHeight[i], oldCap[i]));
-    lcd.setClipRect(x, 560 - extent, 18, extent + 50);
+    lcd.setClipRect(x, baseline - extent, 18, extent + 50);
     column.pushSprite(x, 250);
     lcd.clearClipRect();
     oldHeight[i] = h;
@@ -174,19 +186,21 @@ void loop() {
   if (now - lastLabel >= 250) {
     lastLabel = now;
     if (selected >= 0)
-      oldHeight[selected] = 310;
+      oldHeight[selected] = graphHeight;
     selected = peak[strongest] > .005f ? strongest : -1;
     char buf[32];
     snprintf(buf, sizeof(buf), "PEAK  %02d   %3d%%", selected + 1,
              int(roundf(peak[strongest] * 100)));
-    label(888, 207, buf, 3, hot, 288);
+    int width = strlen(buf) * 18;
+    label(lcd.width() - margin - width, 207, buf, 3, hot, width);
   }
   frameCount++;
   if (now - lastReport >= 2000) {
-    Serial.printf("FPS %.1f audio=%d spotify=%d peak=%d bg565=%04x\n",
-                  1000.f * frameCount / (now - lastReport),
-                  now - lastAudio < 350, connected, selected + 1,
-                  lcd.readPixel(5, 5));
+    Serial.printf(
+        "FPS %.1f audio=%d spotify=%d peak=%d size=%dx%d bg565=%04x\n",
+        1000.f * frameCount / (now - lastReport), now - lastAudio < 350,
+        connected, selected + 1, lcd.width(), lcd.height(),
+        lcd.readPixel(5, 5));
     lastReport = now;
     frameCount = 0;
   }
