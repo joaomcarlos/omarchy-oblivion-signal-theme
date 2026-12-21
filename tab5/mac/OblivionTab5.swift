@@ -482,8 +482,11 @@ final class SpotifyClient {
 
     private let metadataScript = """
     tell application "Spotify"
-        set playing to "0"
-        if player state is playing then set playing to "1"
+        if player state is playing then
+            set stateFlag to "1"
+        else
+            set stateFlag to "0"
+        end if
         try
             set trackName to name of current track
             set trackArtist to artist of current track
@@ -491,7 +494,7 @@ final class SpotifyClient {
             set trackName to ""
             set trackArtist to ""
         end try
-        return playing & tab & trackName & tab & trackArtist
+        return stateFlag & tab & trackName & tab & trackArtist
     end tell
     """
     private let actionScripts: [String: String] = [
@@ -649,6 +652,7 @@ while true {
                     let message = (error as? CaptureError)?.description ?? "\(error)"
                     logError(message)
                     serial.closePort()
+                    usleep(2_000_000)
                 }
             }
             nextFrame = nowSeconds()
