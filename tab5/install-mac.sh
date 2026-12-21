@@ -1,0 +1,60 @@
+#!/bin/sh
+# Build and install the macOS Oblivion Tab5 host as a LaunchAgent.
+set -eu
+
+cd "$(dirname "$0")"
+label=com.joaocarlos.oblivion-tab5
+app="$HOME/Applications/OblivionTab5.app"
+agent="$HOME/Library/LaunchAgents/$label.plist"
+
+mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.2" \
+    -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio \
+    mac/OblivionTab5.swift -o "$tmpdir/OblivionTab5"
+
+mkdir -p "$app/Contents/MacOS"
+install -m 755 "$tmpdir/OblivionTab5" "$app/Contents/MacOS/OblivionTab5"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>OblivionTab5</string>
+    <key>CFBundleIdentifier</key><string>com.joaocarlos.oblivion-tab5</string>
+    <key>CFBundleName</key><string>Oblivion Tab5</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>1.0</string>
+    <key>LSUIElement</key><true/>
+    <key>LSMinimumSystemVersion</key><string>14.2</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>Oblivion Tab5 reads the desktop audio spectrum for the Tab5 display.</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Oblivion Tab5 reads the current Spotify track and sends playback controls.</string>
+</dict>
+</plist>
+PLIST
+
+cat > "$agent" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$label</string>
+    <key>ProgramArguments</key>
+    <array><string>$app/Contents/MacOS/OblivionTab5</string></array>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key><true/>
+    <key>ThrottleInterval</key><integer>3</integer>
+    <key>StandardOutPath</key><string>$HOME/Library/Logs/oblivion-tab5.log</string>
+    <key>StandardErrorPath</key><string>$HOME/Library/Logs/oblivion-tab5.err.log</string>
+</dict>
+</plist>
+PLIST
+
+launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+launchctl bootstrap "gui/$(id -u)" "$agent"
+launchctl kickstart -k "gui/$(id -u)/$label"
+echo "Installed $app and started $label"
