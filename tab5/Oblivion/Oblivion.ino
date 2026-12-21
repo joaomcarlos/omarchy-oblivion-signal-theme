@@ -160,7 +160,11 @@ void loop() {
     }
     if (cap > 0)
       column.fillRect(0, 310 - cap, 18, 2, accent ? hot : ice);
+    // Transfer only rows containing the previous or current signal.
+    int extent = max(max(h, cap), max(oldHeight[i], oldCap[i]));
+    lcd.setClipRect(x, 560 - extent, 18, extent + 50);
     column.pushSprite(x, 250);
+    lcd.clearClipRect();
     oldHeight[i] = h;
     oldCap[i] = cap;
   }
