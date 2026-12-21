@@ -8,7 +8,10 @@ char encoded[32768];
 uint8_t jpeg[24576];
 size_t used;
 bool receiving, hasVideo, repaint;
-String lyric, statusText;
+String lyric, statusText, cachedLyric;
+constexpr int lyricTop = 604, lyricHeight = 96;
+M5Canvas lyricMask(&lcd);
+int sampleX = -1, sampleY;
 int videoCount;
 #include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
 #include <esp_cache.h>
@@ -62,6 +65,7 @@ void paintVideo() {
     return;
   }
   auto src = (uint16_t*)front->getBuffer();
+  auto mask = pane == 4 && lyric.length() ? (uint16_t*)lyricMask.getBuffer() : nullptr;
   uint16_t tile[16][32];
   int begin = videoX;
   int end = pane == 1 ? min(640, begin + 80) : 640;
@@ -82,7 +86,17 @@ void paintVideo() {
         int screenX = 2*(x+i) + (rotation == 3);
         for (int half = 0; half < 2; ++half) {
           auto out = dst + half*720;
-          if (pane != 1 || y < 32 || y >= 240 || !spectrumPixel[screenX ^ half])
+          int sy = 188 + 2*y - lyricTop;
+          if (mask && sy >= 0 && sy < lyricHeight) {
+            // Never expose bare video beneath a glyph, even for one scanout.
+            uint16_t composed[32];
+            for (int j = 0; j < 2*rows; ++j) {
+              int row = sy + (rotation == 3 ? j : 2*rows-1-j);
+              uint16_t ink = mask[row*1280 + (screenX ^ half)];
+              composed[j] = ink ? __builtin_bswap16(ink) : tile[i][j];
+            }
+            memcpy(out, composed, rows*4);
+          } else if (pane != 1 || y < 32 || y >= 240 || !spectrumPixel[screenX ^ half])
             memcpy(out, tile[i], rows*4);
           else if (y == 224) {
             int tail = rotation == 3 ? 24 : 0;
@@ -102,6 +116,9 @@ void paintVideo() {
       matches += lcd.readPixel(x*2, 188+y*2) == front->readPixel(x, y);
     }
     Serial.printf("RATE pixels=%d/16\n", matches);
+    if (mask && sampleX >= 0)
+      Serial.printf("RATE lyric=%04x expected=%04x\n", lcd.readPixel(sampleX, lyricTop+sampleY),
+                    lyricMask.readPixel(sampleX, sampleY));
   }
 }
 // M5GFX treats signed integers as RGB565 and uint32_t as RGB888.
@@ -172,18 +189,34 @@ void track(String data) {
     button(i);
 }
 
-void caption(const String &text, int y, uint32_t color) {
+void caption(lgfx::LGFXBase &surface, const String &text, int y, uint32_t color) {
   if (!text.length()) return;
-  lcd.setFont(&fonts::FreeSansBold24pt7b);
-  lcd.setTextSize(1);
-  float scale = min(1.f, 1216.f / max(1, (int)lcd.textWidth(text)));
-  lcd.setTextSize(scale);
-  int x = (1280 - lcd.textWidth(text)) / 2;
-  lcd.setTextColor(bg);
-  for (int dx : {-2, 2}) for (int dy : {-2, 2}) lcd.drawString(text, x+dx, y+dy);
-  lcd.setTextColor(color);
-  lcd.drawString(text, x, y);
-  lcd.setFont(&fonts::Font0);
+  surface.setFont(&fonts::FreeSansBold24pt7b);
+  surface.setTextSize(1);
+  float scale = min(1.f, 1216.f / max(1, (int)surface.textWidth(text)));
+  surface.setTextSize(scale);
+  int x = (1280 - surface.textWidth(text)) / 2;
+  surface.setTextColor(bg);
+  for (int dx : {-2, 2}) for (int dy : {-2, 2}) surface.drawString(text, x+dx, y+dy);
+  surface.setTextColor(color);
+  surface.drawString(text, x, y);
+  surface.setFont(&fonts::Font0);
+}
+
+void cacheLyric() {
+  if (lyric == cachedLyric || !lyricMask.getBuffer()) return;
+  cachedLyric = lyric;
+  lyricMask.fillScreen(0);
+  caption(lyricMask, lyric, 630 - lyricTop, ice);
+  sampleX = -1;
+  auto pixels = (uint16_t*)lyricMask.getBuffer();
+  for (int i = 0; i < 1280*lyricHeight; ++i) {
+    if (__builtin_bswap16(pixels[i]) == lgfx::color565(0xb7, 0xd9, 0xed)) {
+      sampleX = i % 1280;
+      sampleY = i / 1280;
+      break;
+    }
+  }
 }
 
 void receiveFrame(uint32_t now) {
@@ -253,6 +286,9 @@ void setup() {
   line.reserve(1600);
   bandsFront = (uint16_t*)ps_malloc(48*bandPixels*sizeof(uint16_t));
   bandsBack = (uint16_t*)ps_malloc(48*bandPixels*sizeof(uint16_t));
+  lyricMask.setColorDepth(16);
+  lyricMask.createSprite(1280, lyricHeight);
+  lyricMask.setTextWrap(false);
   back.setColorDepth(16);
   back.createSprite(640, 264);
   xTaskCreatePinnedToCore(decodeVideo, "video", 16384, nullptr, 1, &decoder, 0);
@@ -346,12 +382,14 @@ void loop() {
     if (repaint) {
       repaint = false;
       if (hasVideo) {
+        if (pane == 4) cacheLyric();
         videoX = 0;
         paintVideo();
       }
       else lcd.fillRect(0, 184, 1280, 536, bg);
-      caption(statusText, pane == 1 ? 192 : 410, muted);
-      caption(lyric, pane == 3 ? 210 : 630, pane == 3 ? ice : 0xffffffu);
+      caption(lcd, statusText, pane == 1 ? 192 : 410, muted);
+      if (!hasVideo || pane != 4 || !lyricMask.getBuffer())
+        caption(lcd, lyric, pane == 3 ? 210 : 630, ice);
       for (int i = 0; i < 48; ++i) oldCap[i] = -1;
     }
     if (now - lastReport >= 2000) {
