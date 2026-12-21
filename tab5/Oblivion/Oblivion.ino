@@ -10,22 +10,66 @@ size_t used;
 bool receiving, hasVideo, repaint;
 String lyric, statusText;
 int videoCount;
-M5Canvas strip(&lcd);
+#include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
+#include <esp_cache.h>
+#include <atomic>
+M5Canvas back(&lcd);
+TaskHandle_t decoder;
+std::atomic<int> decoded{0};
+uint32_t epoch, submitted;
+size_t payload;
+bool busy;
 
-// Expand each RGB565 pixel twice in both directions without affine sampling.
-void paintVideo() {
-  auto src = (uint16_t*)picture.getBuffer();
-  auto dst = (uint16_t*)strip.getBuffer();
-  lcd.startWrite();
-  for (int y = 0; y < 264; y += 8) {
-    for (int j = 0; j < 8; ++j) {
-      auto row = (uint32_t*)(dst + j * 2560);
-      for (int x = 0; x < 640; ++x) row[x] = *src++ * 65537u;
-      memcpy(row + 640, row, 2560);
-    }
-    strip.pushSprite(0, 188 + 2 * y);
+void decodeVideo(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    size_t length = 0;
+    bool ok = !mbedtls_base64_decode(jpeg, sizeof jpeg, &length,
+                                    (unsigned char*)encoded, payload) &&
+              back.drawJpg(jpeg, length);
+    decoded.store(ok ? 1 : -1);
   }
-  lcd.endWrite();
+}
+
+// The Tab5 DSI panel scans portrait RGB565. Transpose in cache-sized tiles.
+void paintVideo() {
+  auto panel = static_cast<lgfx::Panel_DSI*>(lcd.panel());
+  auto fb = (uint16_t*)panel->config_detail().buffer;
+  auto cfg = panel->config();
+  int rotation = (lcd.getRotation() + cfg.offset_rotation) & 3;
+  if (!fb || cfg.panel_width != 720 || cfg.panel_height != 1280 || !(rotation & 1)) {
+    picture.pushRotateZoom(640, 452, 0, 2.f, 2.f);
+    return;
+  }
+  auto src = (uint16_t*)picture.getBuffer();
+  uint16_t tile[16][32];
+  for (int x = 0; x < 640; x += 16) {
+    for (int y = 0; y < 264; y += 16) {
+      int rows = min(16, 264-y);
+      for (int j = 0; j < rows; ++j) {
+        auto row = src + (y+j)*640 + x;
+        int k = rotation == 3 ? j : rows-1-j;
+        for (int i = 0; i < 16; ++i)
+          tile[i][2*k] = tile[i][2*k+1] = __builtin_bswap16(row[i]);
+      }
+      for (int i = 0; i < 16; ++i) {
+        int px = rotation == 3 ? 188+2*y : 532-2*(y+rows);
+        int py = rotation == 3 ? 1278-2*(x+i) : 2*(x+i);
+        auto dst = fb + 720*py + px;
+        memcpy(dst, tile[i], rows*4);
+        memcpy(dst+720, tile[i], rows*4);
+      }
+    }
+  }
+  esp_cache_msync(fb, 1280*720*2, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+  if (videoCount == 1) {
+    int matches = 0;
+    for (int i = 0; i < 16; ++i) {
+      int x = 170 + 17*i, y = 41 + 11*i;
+      matches += lcd.readPixel(x*2, 188+y*2) == picture.readPixel(x, y);
+    }
+    Serial.printf("RATE pixels=%d/16\n", matches);
+  }
 }
 // M5GFX treats signed integers as RGB565 and uint32_t as RGB888.
 constexpr uint32_t bg = 0x080d14u, grid = 0x172836u, ice = 0xb7d9edu,
@@ -111,7 +155,7 @@ void caption(const String &text, int y, uint32_t color) {
 
 void receiveFrame(uint32_t now) {
   if (line[0] == 'B') {
-    receiving = pane && line[1] == '0' + pane;
+    receiving = !busy && pane && line[1] == '0' + pane;
     used = 0;
   } else if (line[0] == 'D') {
     if (receiving && used + line.length() - 1 <= sizeof encoded) {
@@ -119,20 +163,21 @@ void receiveFrame(uint32_t now) {
       used += line.length()-1;
     } else receiving = false;
   } else if (line[0] == 'E') {
-    size_t length = 0;
-    if (receiving && line[1] == '0' + pane && used &&
-        !mbedtls_base64_decode(jpeg, sizeof jpeg, &length, (unsigned char*)encoded, used) &&
-        picture.drawJpg(jpeg, length)) {
-      hasVideo = repaint = true;
-      ++videoCount;
-    }
+    if (receiving && line[1] == '0' + pane && used) {
+      submitted = epoch;
+      busy = true;
+      payload = used;
+      xTaskNotifyGive(decoder);
+    } else if (!busy) Serial.println("K");
     receiving = false;
-    Serial.println("K");
   } else if ((line[0] == 'L' || line[0] == 'S') && line[1] == '0' + pane) {
     if (line[0] == 'L') lyric = line.substring(2);
     else {
       statusText = line.substring(2);
-      if (statusText.length()) hasVideo = false;
+      if (statusText.length()) {
+        ++epoch;
+        hasVideo = false;
+      }
     }
     repaint = true;
   } else
@@ -169,14 +214,16 @@ void setup() {
   metadata = "?";
   track("");
   line.reserve(1600);
-  strip.setColorDepth(16);
-  strip.createSprite(1280, 16);
+  back.setColorDepth(16);
+  back.createSprite(640, 264);
+  xTaskCreatePinnedToCore(decodeVideo, "video", 16384, nullptr, 1, &decoder, 0);
   picture.setColorDepth(16);
   picture.createSprite(640, 264);
   drawPane();
 }
 
 void drawPane() {
+  ++epoch;
   hasVideo = receiving = repaint = false;
   lyric = statusText = "";
   frameCount = videoCount = 0;
@@ -213,6 +260,16 @@ void loop() {
       line = "";
     } else if (line.length() < 1600)
       line += ch;
+  }
+  int result = decoded.exchange(0);
+  if (result) {
+    if (result > 0 && submitted == epoch) {
+      memcpy(picture.getBuffer(), back.getBuffer(), 640*264*2);
+      hasVideo = repaint = true;
+      ++videoCount;
+    }
+    busy = false;
+    Serial.println("K");
   }
   if (now - lastFrame < 16) {
     delay(1);
