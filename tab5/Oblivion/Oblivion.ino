@@ -1,0 +1,186 @@
+#include <M5Unified.h>
+
+auto &lcd = M5.Display;
+M5Canvas column(&lcd);
+constexpr int bg = 0x080d14, grid = 0x172836, ice = 0xb7d9ed, muted = 0x5886a0,
+              hot = 0xff7549;
+float target[48], level[48], peak[48];
+uint32_t hold[48], lastAudio, lastMeta, lastFrame, lastLabel, lastReport;
+int frameCount, selected = -1, oldHeight[48], oldCap[48];
+String line, metadata;
+bool playing, connected;
+
+void label(int x, int y, String s, int size, int color, int width) {
+  lcd.fillRect(x, y, width, size * 8, bg);
+  lcd.setTextSize(size);
+  lcd.setTextColor(color, bg);
+  while (s.length() && lcd.textWidth(s) > width) {
+    int cut = s.length() - 1;
+    while (cut > 0 && (s[cut] & 0xc0) == 0x80)
+      --cut;
+    s.remove(cut);
+  }
+  lcd.drawString(s, x, y);
+}
+
+void button(int i, bool pressed = false) {
+  int x = 766 + i * 137, c = pressed ? hot : connected ? ice : muted;
+  lcd.fillRect(x, 42, 124, 112, pressed ? 0x37211e : 0x101b26);
+  lcd.drawRect(x, 42, 124, 112, pressed ? hot : 0x345268);
+  x += 62;
+  if (i == 1 && playing) {
+    for (int dx : {-14, 6})
+      lcd.fillRect(x + dx, 79, 8, 38, c);
+  } else {
+    int d = i == 0 ? -1 : 1;
+    lcd.fillTriangle(x - 13 * d, 79, x - 13 * d, 117, x + 14 * d, 98, c);
+    if (i != 1)
+      lcd.fillRect(x + 17 * d - 2, 79, 5, 39, c);
+  }
+}
+
+void track(String data) {
+  if (data == metadata)
+    return;
+  metadata = data;
+  connected = data.length() > 0;
+  playing = data.startsWith("1");
+  int split = data.indexOf('\t', 2);
+  String title = connected ? data.substring(2, split) : "Waiting for Spotify";
+  label(24, 22,
+        playing     ? "SPOTIFY   /   PLAYING"
+        : connected ? "SPOTIFY   /   PAUSED"
+                    : "SPOTIFY   /   OFFLINE",
+        2, muted, 715);
+  lcd.fillRect(24, 65, 715, 48, bg);
+  label(24, 65, title,
+        title.length() <= 23   ? 5
+        : title.length() <= 39 ? 3
+                               : 2,
+        ice, 715);
+  label(24, 121, connected ? data.substring(split + 1) : "", 3, muted, 715);
+  for (int i = 0; i < 3; i++)
+    button(i);
+}
+
+void receiveFrame(uint32_t now) {
+  if (line.startsWith("M")) {
+    lastMeta = now;
+    track(line.substring(1));
+  } else if (line.length() == 97 && line[0] == 'F') {
+    for (int i = 0; i < 48; i++)
+      target[i] =
+          strtol(line.substring(1 + i * 2, 3 + i * 2).c_str(), nullptr, 16) /
+          255.f;
+    lastAudio = now;
+  }
+}
+
+void setup() {
+  M5.begin();
+  Serial.begin(115200);
+  lcd.setRotation(1);
+  if (lcd.width() < lcd.height())
+    lcd.setRotation(0);
+  column.setColorDepth(16);
+  column.createSprite(18, 360);
+  lcd.fillScreen(bg);
+  lcd.setTextWrap(false);
+  metadata = "?";
+  track("");
+  lcd.drawFastHLine(24, 183, 1152, grid);
+  label(24, 207, "FFT  /  48 BANDS", 3, ice, 480);
+  for (int y = 260; y <= 560; y += 50)
+    lcd.drawFastHLine(24, y, 1152, grid);
+  for (int i = 0; i < 48; i++) {
+    oldCap[i] = -1;
+    if (!i || (i + 1) % 12 == 0)
+      label(24 + i * 24, 628, i ? String(i + 1) : "01", 2, muted, 24);
+  }
+  line.reserve(400);
+}
+
+void loop() {
+  uint32_t now = millis();
+  while (Serial.available()) {
+    char ch = Serial.read();
+    if (ch == '\n') {
+      receiveFrame(now);
+      line = "";
+    } else if (line.length() < 400)
+      line += ch;
+  }
+  if (now - lastFrame < 16) {
+    delay(1);
+    return;
+  }
+  float dt = min<uint32_t>(100, now - lastFrame) / 1000.f;
+  lastFrame = now;
+  M5.update();
+  auto t = M5.Touch.getDetail();
+  static int pressed = -1;
+  if (connected && t.wasPressed() && t.y >= 42 && t.y < 154 && t.x >= 766 &&
+      t.x < 1177 && (t.x - 766) % 137 < 124) {
+    pressed = (t.x - 766) / 137;
+    button(pressed, true);
+    Serial.println("PTN"[pressed]);
+  }
+  if (pressed >= 0 && !t.isPressed()) {
+    button(pressed);
+    pressed = -1;
+  }
+  if (now - lastMeta > 3000)
+    track("");
+  float rise = 1 - expf(-dt / .032f), fall = 1 - expf(-dt / .115f);
+  int strongest = 0;
+  lcd.startWrite();
+  for (int i = 0; i < 48; i++) {
+    float a = now - lastAudio < 350 ? target[i] : 0;
+    level[i] += (a - level[i]) * (a > level[i] ? rise : fall);
+    if (a >= peak[i]) {
+      peak[i] = a;
+      hold[i] = now;
+    } else if (now - hold[i] > 300)
+      peak[i] = max(level[i], peak[i] - dt);
+    if (peak[i] > peak[strongest])
+      strongest = i;
+    int h = roundf(level[i] * 300), cap = roundf(peak[i] * 300);
+    if (h == oldHeight[i] && cap == oldCap[i] && selected != i)
+      continue;
+    int x = 27 + 24 * i;
+    bool accent = i == selected;
+    column.fillScreen(bg);
+    for (int y = 10; y <= 310; y += 50)
+      column.drawFastHLine(0, y, 18, grid);
+    for (int pos = 0; pos < h; pos += 10) {
+      column.fillRect(0, 310 - pos - min(6, h - pos), 18, min(6, h - pos),
+                      accent ? hot : ice);
+      if (pos < 50)
+        column.fillRect(0, 314 + pos, 18, 4, accent ? 0x893e2a : 0x315369);
+    }
+    if (cap > 0)
+      column.fillRect(0, 310 - cap, 18, 2, accent ? hot : ice);
+    column.pushSprite(x, 250);
+    oldHeight[i] = h;
+    oldCap[i] = cap;
+  }
+  lcd.endWrite();
+  if (now - lastLabel >= 250) {
+    lastLabel = now;
+    if (selected >= 0)
+      oldHeight[selected] = 310;
+    selected = peak[strongest] > .005f ? strongest : -1;
+    char buf[32];
+    snprintf(buf, sizeof(buf), "PEAK  %02d   %3d%%", selected + 1,
+             int(roundf(peak[strongest] * 100)));
+    label(888, 207, buf, 3, hot, 288);
+  }
+  frameCount++;
+  if (now - lastReport >= 2000) {
+    Serial.printf("FPS %.1f audio=%d spotify=%d peak=%d\n",
+                  1000.f * frameCount / (now - lastReport),
+                  now - lastAudio < 350, connected, selected + 1);
+    lastReport = now;
+    frameCount = 0;
+  }
+}
