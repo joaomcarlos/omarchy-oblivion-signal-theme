@@ -20,7 +20,9 @@ uint32_t epoch, submitted;
 size_t payload;
 bool busy;
 int videoX = 640;
-bool spectrumPixel[1280];
+bool spectrumPixel[1280], prepareBands;
+constexpr int bandPixels = 410 * 18;
+uint16_t *bandsFront, *bandsBack;
 M5Canvas *front = &picture, *nextFrame = &back;
 
 void decodeVideo(void*) {
@@ -30,6 +32,20 @@ void decodeVideo(void*) {
     bool ok = !mbedtls_base64_decode(jpeg, sizeof jpeg, &length,
                                     (unsigned char*)encoded, payload) &&
               nextFrame->drawJpg(jpeg, length);
+    // Pack the background in column order once per video frame. The FFT loop
+    // can then restore each bar with one contiguous copy from PSRAM.
+    if (ok && prepareBands) {
+      auto src = (uint16_t*)nextFrame->getBuffer();
+      for (int i = 0; i < 48; ++i) {
+        int x = bandX(i) + 3;
+        auto out = bandsBack + i*bandPixels;
+        for (int y = 0; y < 410; y += 2, out += 36) {
+          auto row = src + (31 + y/2)*640;
+          for (int j = 0; j < 18; ++j) out[j] = row[(x+j)/2];
+          memcpy(out+18, out, 36);
+        }
+      }
+    }
     decoded.store(ok ? 1 : -1);
   }
 }
@@ -172,7 +188,8 @@ void caption(const String &text, int y, uint32_t color) {
 
 void receiveFrame(uint32_t now) {
   if (line[0] == 'B') {
-    receiving = !busy && pane && line[1] == '0' + pane;
+    receiving = !busy && pane && line[1] == '0' + pane &&
+                (pane != 1 || (bandsFront && bandsBack));
     used = 0;
   } else if (line[0] == 'D') {
     if (receiving && used + line.length() - 1 <= sizeof encoded) {
@@ -184,6 +201,7 @@ void receiveFrame(uint32_t now) {
       submitted = epoch;
       busy = true;
       payload = used;
+      prepareBands = pane == 1;
       xTaskNotifyGive(decoder);
     } else if (!busy) Serial.println("K");
     receiving = false;
@@ -233,6 +251,8 @@ void setup() {
   metadata = "?";
   track("");
   line.reserve(1600);
+  bandsFront = (uint16_t*)ps_malloc(48*bandPixels*sizeof(uint16_t));
+  bandsBack = (uint16_t*)ps_malloc(48*bandPixels*sizeof(uint16_t));
   back.setColorDepth(16);
   back.createSprite(640, 264);
   xTaskCreatePinnedToCore(decodeVideo, "video", 16384, nullptr, 1, &decoder, 0);
@@ -294,6 +314,7 @@ void loop() {
   if (result) {
     if (result > 0 && submitted == epoch) {
       std::swap(front, nextFrame);
+      if (pane == 1) std::swap(bandsFront, bandsBack);
       videoX = 0;
       hasVideo = true;
       repaint = pane != 1;
@@ -370,15 +391,11 @@ void loop() {
     int x = bandX(i) + 3;
     bool accent = i == selected;
     if (pane == 1 && hasVideo) {
-      auto src = (uint16_t*)front->getBuffer();
       auto dst = (uint16_t*)column.getBuffer();
       int top = graphHeight + 10 - max(max(h, cap), max(oldHeight[i], oldCap[i]));
-      for (int y = top & ~1; y < graphHeight + 60; y += 2) {
-        auto row = src + ((62 + y) / 2) * 640;
-        auto out = dst + 18*y;
-        for (int j = 0; j < 18; ++j) out[j] = row[(x+j)/2];
-        memcpy(out+18, out, 36);
-      }
+      int offset = top * 18;
+      memcpy(dst + offset, bandsFront + i*bandPixels + offset,
+             (bandPixels-offset)*sizeof(uint16_t));
     } else {
       column.fillScreen(bg);
       if (!pane) for (int y = 10; y <= graphHeight + 10; y += 50)
