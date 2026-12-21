@@ -12,6 +12,10 @@ String lyric, statusText, cachedLyric;
 constexpr int lyricTop = 604, lyricHeight = 96;
 M5Canvas lyricMask(&lcd);
 int sampleX = -1, sampleY;
+M5Canvas peakStrip(&lcd);
+// Reuse the lyric canvas for two transparent FFT label rows on the video pane.
+constexpr int fftTitleY = 207, fftNumbersY = 680, peakWidth = 15 * 18;
+constexpr uint32_t grid = 0x172836u;
 int videoCount;
 #include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
 #include <esp_cache.h>
@@ -66,6 +70,7 @@ void paintVideo() {
   }
   auto src = (uint16_t*)front->getBuffer();
   auto mask = pane == 4 && lyric.length() ? (uint16_t*)lyricMask.getBuffer() : nullptr;
+  auto labels = pane == 1 ? (uint16_t*)lyricMask.getBuffer() : nullptr;
   uint16_t tile[16][32];
   int begin = videoX;
   int end = pane == 1 ? min(640, begin + 80) : 640;
@@ -87,7 +92,17 @@ void paintVideo() {
         for (int half = 0; half < 2; ++half) {
           auto out = dst + half*720;
           int sy = 188 + 2*y - lyricTop;
-          if (mask && sy >= 0 && sy < lyricHeight) {
+          int sx = screenX ^ half;
+          if (labels && (y == 0 || y == 16 || y == 240)) {
+            int base = y == 240 ? 64 : y*2;
+            uint16_t composed[32];
+            for (int j = 0; j < 32; ++j) {
+              int row = base + (rotation == 3 ? j : 31-j);
+              uint16_t ink = labels[row*1280 + sx];
+              composed[j] = ink ? __builtin_bswap16(ink) : tile[i][j];
+            }
+            memcpy(out, composed, sizeof composed);
+          } else if (mask && sy >= 0 && sy < lyricHeight) {
             // Never expose bare video beneath a glyph, even for one scanout.
             uint16_t composed[32];
             for (int j = 0; j < 2*rows; ++j) {
@@ -96,8 +111,13 @@ void paintVideo() {
               composed[j] = ink ? __builtin_bswap16(ink) : tile[i][j];
             }
             memcpy(out, composed, rows*4);
-          } else if (pane != 1 || y < 32 || y >= 240 || !spectrumPixel[screenX ^ half])
+          } else if (pane != 1 || y < 32 || y >= 240 || !spectrumPixel[sx]) {
             memcpy(out, tile[i], rows*4);
+            if (pane == 1 && sx >= 24 && sx < 1256 && y >= 32 && y < 224) {
+              int offset = (260 - (188 + 2*y) + 400) % 50;
+              if (offset < 32) out[rotation == 3 ? offset : 31-offset] = lgfx::color565(grid >> 16, (grid >> 8) & 255, grid & 255);
+            }
+          }
           else if (y == 224) {
             int tail = rotation == 3 ? 24 : 0;
             memcpy(out + tail, tile[i] + tail, 16);
@@ -122,7 +142,7 @@ void paintVideo() {
   }
 }
 // M5GFX treats signed integers as RGB565 and uint32_t as RGB888.
-constexpr uint32_t bg = 0x080d14u, grid = 0x172836u, ice = 0xb7d9edu,
+constexpr uint32_t bg = 0x080d14u, ice = 0xb7d9edu,
                    muted = 0x5886a0u, hot = 0xff7549u;
 float target[48], level[48], peak[48];
 uint32_t hold[48], lastAudio, lastMeta, lastFrame, lastLabel, lastReport;
@@ -286,6 +306,8 @@ void setup() {
   line.reserve(1600);
   bandsFront = (uint16_t*)ps_malloc(48*bandPixels*sizeof(uint16_t));
   bandsBack = (uint16_t*)ps_malloc(48*bandPixels*sizeof(uint16_t));
+  peakStrip.setColorDepth(16);
+  peakStrip.createSprite(peakWidth, 24);
   lyricMask.setColorDepth(16);
   lyricMask.createSprite(1280, lyricHeight);
   lyricMask.setTextWrap(false);
@@ -307,18 +329,36 @@ void drawPane() {
   // The column sprite keeps its original height. Offset its origin for lyrics.
   lcd.fillRect(0, 184, lcd.width(), lcd.height()-184, bg);
   Serial.printf("V%d\n", pane);
-  if (pane) {
+  if (pane > 1) {
     label(440, 425, "Loading...", 3, muted, 400);
     return;
   }
+  if (pane == 1) {
+    cachedLyric = "";
+    lyricMask.fillScreen(0);
+  }
+  drawFFTLabels();
+}
+
+void fftLabel(int x, int y, const String &text, int size, uint32_t color, int width) {
+  if (!hasVideo) label(x, y, text, size, color, width);
+  if (pane != 1) return;
+  int row = y < 252 ? y-188 : y-668+64;
+  lyricMask.fillRect(x, row, width, size*8, 0);
+  lyricMask.setTextSize(size);
+  lyricMask.setTextColor(color);
+  lyricMask.drawString(text, x, row);
+}
+
+void drawFFTLabels() {
   lcd.drawFastHLine(24, 183, contentWidth, grid);
-  label(24, 207, "FFT  /  48 BANDS", 3, ice, 480);
+  fftLabel(24, fftTitleY, "FFT  /  48 BANDS", 3, ice, 480);
   for (int y = 260; y <= baseline; y += 50)
     lcd.drawFastHLine(24, y, contentWidth, grid);
   for (int i = 0; i < 48; i++) {
     oldCap[i] = -1;
     if (!i || (i + 1) % 12 == 0)
-      label(bandX(i), lcd.height() - margin - 16, i ? String(i + 1) : "01", 2,
+      fftLabel(bandX(i), fftNumbersY, i ? String(i + 1) : "01", 2,
             muted, 24);
   }
 }
@@ -386,14 +426,29 @@ void loop() {
         videoX = 0;
         paintVideo();
       }
-      else lcd.fillRect(0, 184, 1280, 536, bg);
-      caption(lcd, statusText, pane == 1 ? 192 : 410, muted);
+      else {
+        lcd.fillRect(0, 184, 1280, 536, bg);
+        if (pane == 1) drawFFTLabels();
+      }
+      if (pane == 1 && statusText.length()) {
+        lcd.setTextSize(1);
+        float scale = min(2.f, 620.f / max(1, (int)lcd.textWidth(statusText)));
+        lcd.setTextSize(scale);
+        lcd.setTextColor(muted);
+        lcd.drawCenterString(statusText, 655, 211);
+      } else caption(lcd, statusText, 410, muted);
       if (!hasVideo || pane != 4 || !lyricMask.getBuffer())
         caption(lcd, lyric, pane == 3 ? 210 : 630, ice);
       for (int i = 0; i < 48; ++i) oldCap[i] = -1;
     }
     if (now - lastReport >= 2000) {
       float rate = 1000.f / (now - lastReport);
+      if (pane == 1 && hasVideo) {
+        int hits = 0;
+        for (int y = 260; y <= baseline; y += 50)
+          hits += lcd.readPixel(24, y) == lgfx::color565(23, 40, 54);
+        Serial.printf("RATE grid=%d/8\n", hits);
+      }
       Serial.printf("V%d\nRATE pane=%d fft=%.1f video=%.1f audio=%d\n", pane, pane+1,
                     frameCount * rate, videoCount * rate, now - lastAudio < 350);
       frameCount = videoCount = 0;
@@ -427,9 +482,9 @@ void loop() {
              (bandPixels-offset)*sizeof(uint16_t));
     } else {
       column.fillScreen(bg);
-      if (!pane) for (int y = 10; y <= graphHeight + 10; y += 50)
-        column.drawFastHLine(0, y, 18, grid);
     }
+    if (pane <= 1) for (int y = 10; y <= graphHeight + 10; y += 50)
+      column.drawFastHLine(0, y, 18, grid);
     for (int pos = 0; pos < h; pos += 10)
       column.fillRect(0, graphHeight + 10 - pos - min(6, h - pos), 18,
                       min(6, h - pos), accent ? hot : ice);
@@ -459,7 +514,21 @@ void loop() {
     snprintf(buf, sizeof(buf), "PEAK  %02d   %3d%%", selected + 1,
              int(roundf(peak[strongest] * 100)));
     int width = strlen(buf) * 18;
-    if (!pane) label(lcd.width() - margin - width, 207, buf, 3, hot, width);
+    if (pane <= 1) {
+      int x = lcd.width() - margin - width;
+      fftLabel(x, fftTitleY, buf, 3, hot, width);
+      if (hasVideo && peakStrip.getBuffer()) {
+        auto src = (uint16_t*)front->getBuffer();
+        auto dst = (uint16_t*)peakStrip.getBuffer();
+        for (int y = 0; y < 24; ++y)
+          for (int j = 0; j < peakWidth; ++j)
+            dst[y*peakWidth+j] = src[((fftTitleY+y-188)/2)*640+(x+j)/2];
+        peakStrip.setTextSize(3);
+        peakStrip.setTextColor(hot);
+        peakStrip.drawString(buf, 0, 0);
+        peakStrip.pushSprite(x, fftTitleY);
+      }
+    }
   }
   frameCount++;
   if (!pane && now - lastReport >= 2000) {
