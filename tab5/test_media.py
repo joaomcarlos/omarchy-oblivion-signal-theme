@@ -37,17 +37,19 @@ class PaneTest(unittest.TestCase):
         media = Media()
         media.frame = Image.new('RGB', SIZE, 'red')
         media.lines = [(0, 'Current line'), (10, 'Next line')]
-        media.bands = bytes([255] * 48)
-        frames = []
-        for pane in range(1, 5):
+        self.assertEqual(media.caption(3), 'Current line')
+        media.clock = (10, 0, False)
+        self.assertEqual(media.caption(4), 'Next line')
+        self.assertEqual(media.caption(2), '')
+        self.assertEqual(media.render(3), b'')
+        frames = {}
+        for pane in (1, 2, 4):
+            media.frame = media.frame.copy()
             packet = media.render(pane)
-            self.assertTrue(packet.startswith(b'J%d' % pane))
-            self.assertLess(len(packet), 32771)
-            decoded = Image.open(io.BytesIO(base64.b64decode(packet[2:])))
-            self.assertEqual(decoded.size, (320, 132))
-            frames.append(decoded.tobytes())
-        self.assertEqual(len(set(frames)), 4)
-        clean = media.render(2)
-        media.bands = bytes(48)
-        media.lines = []
-        self.assertEqual(media.render(2), clean)
+            self.assertLess(len(packet), 32768)
+            decoded = Image.open(io.BytesIO(base64.b64decode(packet)))
+            self.assertEqual(decoded.size, (640, 264))
+            frames[pane] = decoded.tobytes()
+            self.assertEqual(media.render(pane), b'')
+        self.assertEqual(frames[2], frames[4])
+        self.assertNotEqual(frames[1], frames[2])

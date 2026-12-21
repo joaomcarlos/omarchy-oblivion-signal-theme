@@ -7,7 +7,26 @@ int pane;
 char encoded[32768];
 uint8_t jpeg[24576];
 size_t used;
-bool receiving;
+bool receiving, hasVideo, repaint;
+String lyric, statusText;
+int videoCount;
+M5Canvas strip(&lcd);
+
+// Expand each RGB565 pixel twice in both directions without affine sampling.
+void paintVideo() {
+  auto src = (uint16_t*)picture.getBuffer();
+  auto dst = (uint16_t*)strip.getBuffer();
+  lcd.startWrite();
+  for (int y = 0; y < 264; y += 8) {
+    for (int j = 0; j < 8; ++j) {
+      auto row = (uint32_t*)(dst + j * 2560);
+      for (int x = 0; x < 640; ++x) row[x] = *src++ * 65537u;
+      memcpy(row + 640, row, 2560);
+    }
+    strip.pushSprite(0, 188 + 2 * y);
+  }
+  lcd.endWrite();
+}
 // M5GFX treats signed integers as RGB565 and uint32_t as RGB888.
 constexpr uint32_t bg = 0x080d14u, grid = 0x172836u, ice = 0xb7d9edu,
                    muted = 0x5886a0u, hot = 0xff7549u;
@@ -76,7 +95,47 @@ void track(String data) {
     button(i);
 }
 
+void caption(const String &text, int y, uint32_t color) {
+  if (!text.length()) return;
+  lcd.setFont(&fonts::FreeSansBold24pt7b);
+  lcd.setTextSize(1);
+  float scale = min(1.f, 1216.f / max(1, (int)lcd.textWidth(text)));
+  lcd.setTextSize(scale);
+  int x = (1280 - lcd.textWidth(text)) / 2;
+  lcd.setTextColor(bg);
+  for (int dx : {-2, 2}) for (int dy : {-2, 2}) lcd.drawString(text, x+dx, y+dy);
+  lcd.setTextColor(color);
+  lcd.drawString(text, x, y);
+  lcd.setFont(&fonts::Font0);
+}
+
 void receiveFrame(uint32_t now) {
+  if (line[0] == 'B') {
+    receiving = pane && line[1] == '0' + pane;
+    used = 0;
+  } else if (line[0] == 'D') {
+    if (receiving && used + line.length() - 1 <= sizeof encoded) {
+      memcpy(encoded + used, line.c_str()+1, line.length()-1);
+      used += line.length()-1;
+    } else receiving = false;
+  } else if (line[0] == 'E') {
+    size_t length = 0;
+    if (receiving && line[1] == '0' + pane && used &&
+        !mbedtls_base64_decode(jpeg, sizeof jpeg, &length, (unsigned char*)encoded, used) &&
+        picture.drawJpg(jpeg, length)) {
+      hasVideo = repaint = true;
+      ++videoCount;
+    }
+    receiving = false;
+    Serial.println("K");
+  } else if ((line[0] == 'L' || line[0] == 'S') && line[1] == '0' + pane) {
+    if (line[0] == 'L') lyric = line.substring(2);
+    else {
+      statusText = line.substring(2);
+      if (statusText.length()) hasVideo = false;
+    }
+    repaint = true;
+  } else
   if (line.length() == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '4') {
     pane = line[1] - '0';
     drawPane();
@@ -109,13 +168,21 @@ void setup() {
   lcd.setTextWrap(false);
   metadata = "?";
   track("");
-  line.reserve(800);
+  line.reserve(1600);
+  strip.setColorDepth(16);
+  strip.createSprite(1280, 16);
   picture.setColorDepth(16);
-  picture.createSprite(320, 132);
+  picture.createSprite(640, 264);
   drawPane();
 }
 
 void drawPane() {
+  hasVideo = receiving = repaint = false;
+  lyric = statusText = "";
+  frameCount = videoCount = 0;
+  lastReport = millis();
+  graphHeight = baseline - (pane == 3 ? 302 : 260);
+  // The column sprite keeps its original height. Offset its origin for lyrics.
   lcd.fillRect(0, 184, lcd.width(), lcd.height()-184, bg);
   Serial.printf("V%d\n", pane);
   if (pane) {
@@ -141,25 +208,10 @@ void loop() {
   if (count > 0) count = Serial.read(input, count);
   for (int n = 0; n < count; ++n) {
     char ch = input[n];
-    if (receiving) {
-      if (ch == '\n') {
-        receiving = false;
-        size_t length = 0;
-        if (pane && used > 1 && encoded[0] == '0' + pane &&
-            !mbedtls_base64_decode(jpeg, sizeof jpeg, &length,
-                                   (unsigned char*)encoded + 1, used - 1) &&
-            picture.drawJpg(jpeg, length)) {
-          picture.pushRotateZoom(640, 452, 0, 4.f, 4.f);
-          Serial.println("K");
-        } else Serial.println("Invalid frame");
-      } else if (used < sizeof encoded) encoded[used++] = ch;
-    } else if (ch == 'J' && !line.length()) {
-      receiving = true;
-      used = 0;
-    } else if (ch == '\n') {
+    if (ch == '\n') {
       receiveFrame(now);
       line = "";
-    } else if (line.length() < 800)
+    } else if (line.length() < 1600)
       line += ch;
   }
   if (now - lastFrame < 16) {
@@ -191,11 +243,22 @@ void loop() {
   if (now - lastMeta > 3000)
     track("");
   if (pane) {
-    if (now - lastReport >= 1000) {
-      Serial.printf("V%d\n", pane);
+    if (repaint) {
+      repaint = false;
+      if (hasVideo) paintVideo();
+      else lcd.fillRect(0, 184, 1280, 536, bg);
+      caption(statusText, pane == 1 ? 192 : 410, muted);
+      caption(lyric, pane == 3 ? 210 : 630, pane == 3 ? ice : 0xffffffu);
+      for (int i = 0; i < 48; ++i) oldCap[i] = -1;
+    }
+    if (now - lastReport >= 2000) {
+      float rate = 1000.f / (now - lastReport);
+      Serial.printf("V%d\nRATE pane=%d fft=%.1f video=%.1f audio=%d\n", pane, pane+1,
+                    frameCount * rate, videoCount * rate, now - lastAudio < 350);
+      frameCount = videoCount = 0;
       lastReport = now;
     }
-    return;
+    if (pane == 2 || pane == 4) return;
   }
   float rise = 1 - expf(-dt / .032f), fall = 1 - expf(-dt / .115f);
   int strongest = 0;
@@ -215,9 +278,19 @@ void loop() {
       continue;
     int x = bandX(i) + 3;
     bool accent = i == selected;
-    column.fillScreen(bg);
-    for (int y = 10; y <= graphHeight + 10; y += 50)
-      column.drawFastHLine(0, y, 18, grid);
+    if (pane == 1 && hasVideo) {
+      auto src = (uint16_t*)picture.getBuffer();
+      auto dst = (uint16_t*)column.getBuffer();
+      int top = graphHeight + 10 - max(max(h, cap), max(oldHeight[i], oldCap[i]));
+      for (int y = top; y < graphHeight + 60; ++y) {
+        auto row = src + ((250 + y - 188) / 2) * 640;
+        for (int j = 0; j < 18; ++j) dst[18*y+j] = row[(x+j)/2];
+      }
+    } else {
+      column.fillScreen(bg);
+      if (!pane) for (int y = 10; y <= graphHeight + 10; y += 50)
+        column.drawFastHLine(0, y, 18, grid);
+    }
     for (int pos = 0; pos < h; pos += 10)
       column.fillRect(0, graphHeight + 10 - pos - min(6, h - pos), 18,
                       min(6, h - pos), accent ? hot : ice);
@@ -232,7 +305,7 @@ void loop() {
     // Transfer only rows containing the previous or current signal.
     int extent = max(max(h, cap), max(oldHeight[i], oldCap[i]));
     lcd.setClipRect(x, baseline - extent, 18, extent + 50);
-    column.pushSprite(x, 250);
+    column.pushSprite(x, baseline - graphHeight - 10);
     lcd.clearClipRect();
     oldHeight[i] = h;
     oldCap[i] = cap;
@@ -247,10 +320,10 @@ void loop() {
     snprintf(buf, sizeof(buf), "PEAK  %02d   %3d%%", selected + 1,
              int(roundf(peak[strongest] * 100)));
     int width = strlen(buf) * 18;
-    label(lcd.width() - margin - width, 207, buf, 3, hot, width);
+    if (!pane) label(lcd.width() - margin - width, 207, buf, 3, hot, width);
   }
   frameCount++;
-  if (now - lastReport >= 2000) {
+  if (!pane && now - lastReport >= 2000) {
     Serial.printf(
         "FPS %.1f audio=%d spotify=%d peak=%d size=%dx%d bg565=%04x\n",
         1000.f * frameCount / (now - lastReport), now - lastAudio < 350,

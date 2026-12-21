@@ -14,12 +14,10 @@ from urllib.parse import urlencode
 from urllib.request import urlopen
 
 sys.path.append(str(Path.home() / '.local/lib/oblivion-tab5'))
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageOps
 
-SIZE = (480, 198)
-BG = '#080d14'
-FPS = 12
-FONT = subprocess.check_output(['fc-match', '-f', '%{file}', 'sans:bold'], text=True)
+SIZE = (640, 264)
+FPS = 20
 
 
 @lru_cache(maxsize=16)
@@ -63,7 +61,7 @@ def video(title, artist, duration, hour):
 class Media:
     def __init__(self):
         self.key = None
-        self.bands = bytes(48)
+        self.sent_frame = None
         self.lines = []
         self.frame = None
         self.clock = (0, 0, False)
@@ -125,7 +123,7 @@ class Media:
             start = self.position()
             command = ['ffmpeg', '-nostdin', '-loglevel', 'error', '-rw_timeout', '8000000',
                        '-ss', str(start), '-i', url, '-an', '-vf',
-                       f'fps={FPS},scale=480:198:force_original_aspect_ratio=decrease,pad=480:198:(ow-iw)/2:(oh-ih)/2',
+                       f'fps={FPS},scale=640:264:force_original_aspect_ratio=decrease,pad=640:264:(ow-iw)/2:(oh-ih)/2',
                        '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']
             with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
                 try:
@@ -138,8 +136,8 @@ class Media:
                         if when > self.position():
                             time.sleep(.015)
                             continue
-                        raw = proc.stdout.read(480 * 198 * 3)
-                        if len(raw) != 480 * 198 * 3:
+                        raw = proc.stdout.read(SIZE[0] * SIZE[1] * 3)
+                        if len(raw) != SIZE[0] * SIZE[1] * 3:
                             break
                         index += 1
                         if when >= self.position() - .15:
@@ -155,47 +153,27 @@ class Media:
             self.video_status = 'Video unavailable'
 
     def render(self, pane):
-        frame = self.frame
-        image = frame.copy() if frame and pane != 3 else Image.new('RGB', SIZE, BG)
+        image = self.frame
+        if pane not in (1, 2, 4) or image is None or self.sent_frame is image:
+            return b''
+        self.sent_frame = image
         if pane == 1:
-            image = Image.blend(Image.new('RGB', SIZE, BG), image, .38)
-            mirror = ImageOps.flip(image.crop((0, 130, 480, 164)))
-            image.paste(Image.blend(Image.new('RGB', mirror.size, BG), mirror, .45), (0, 164))
-        draw = ImageDraw.Draw(image)
-
-        def caption(text, y, size, color):
-            while size >= 9:
-                font = ImageFont.truetype(FONT, size)
-                if font.getlength(text) <= 460:
-                    break
-                size -= 1
-            draw.text((240, y), text, font=font, anchor='mm', fill=color,
-                      stroke_width=2, stroke_fill='#05090e')
-
-        if not frame and pane != 3:
-            caption(self.video_status, 22 if pane == 1 else 90, 14, '#aac4d4')
-        if pane in (3, 4):
-            lines = self.lines
-            i = bisect.bisect_right(lines, self.position(), key=lambda row: row[0]) - 1
-            if not lines:
-                caption(self.lyric_status, 49 if pane == 3 else 170, 14, '#aac4d4')
-            elif i >= 0:
-                caption(lines[i][1], 52 if pane == 3 else 170, 21,
-                        '#86adbf' if pane == 3 else 'white')
-        if pane in (1, 3):
-            peak = max(self.bands)
-            for i, value in enumerate(self.bands):
-                x = 4 + 10 * i
-                accent = value == peak
-                for h in range(0, value * (92 if pane == 3 else 144) // 255, 4):
-                    draw.rectangle((x, 160-h, x+6, 162-h), '#ff7549' if accent else '#b7d9ed')
-                for h in range(0, value * 30 // 255, 4):
-                    draw.rectangle((x, 166+h, x+6, 167+h), '#893e2a' if accent else '#315369')
-        image = image.resize((320, 132), Image.Resampling.LANCZOS)
-        for quality in (62, 40, 20, 8):
+            image = image.point(lambda c: int(c * .36))
+            mirror = ImageOps.flip(image.crop((0, 162, 640, 213)))
+            image.paste(mirror.point(lambda c: c // 2), (0, 213))
+        for quality in ((48, 30, 15) if pane == 1 else (76, 58, 38, 20)):
             buf = io.BytesIO()
             image.save(buf, 'JPEG', quality=quality)
             data = base64.b64encode(buf.getvalue())
             if len(data) < 32768:
-                return b'J%d' % pane + data + b'\n'
+                return data
         return b''
+
+    def caption(self, pane):
+        if pane not in (3, 4):
+            return ''
+        lines = self.lines
+        if not lines:
+            return self.lyric_status
+        index = bisect.bisect_right(lines, self.position(), key=lambda row: row[0]) - 1
+        return lines[index][1] if index >= 0 else ''

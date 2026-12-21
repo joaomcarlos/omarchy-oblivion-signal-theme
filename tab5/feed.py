@@ -45,8 +45,11 @@ def stream(fd, cava, player):
     media = None
     ready = True
     sent = 0
+    pending = b''
+    previous = None
+    generation = -1
     while True:
-        for key, _ in sel.select(.1):
+        for key, _ in sel.select(.001 if pending else .025):
             if key.fd == fd:
                 data = os.read(fd, 1024)
                 if not data:
@@ -62,9 +65,14 @@ def stream(fd, cava, player):
                                 from media import Media
                                 media = Media()
                             pane = requested
+                            previous = None
+                            pending = b''
+                            media.sent_frame = None
                             refresh = 0
                             ready = True
                             print('Pane', pane + 1, flush=True)
+                    if msg.startswith(b'RATE '):
+                        print(msg.decode(errors='replace'), flush=True)
                     if msg == b'K':
                         ready = True
                     elif msg in ACTIONS:
@@ -81,9 +89,7 @@ def stream(fd, cava, player):
                 if not line:
                     raise RuntimeError("CAVA stopped")
                 fft = spectrum(line)
-                if pane and fft:
-                    media.bands = bytes.fromhex(fft[1:].decode())
-                elif not pane:
+                if pane in (0, 1, 3):
                     os.write(fd, fft)
         if time.monotonic() >= refresh:
             try:
@@ -94,13 +100,31 @@ def stream(fd, cava, player):
                 media.update(pane, props)
             os.write(fd, packet)
             refresh = time.monotonic() + (.25 if pane else .5)
-        elapsed = time.monotonic() - sent
-        if pane and (ready and elapsed >= 1/12 or elapsed > 1):
-            data = memoryview(media.render(pane))
-            while data:
-                data = data[os.write(fd, data):]
-            sent = time.monotonic()
-            ready = False
+        if not pane:
+            continue
+        if generation != media.generation:
+            generation = media.generation
+            pending = b''
+            previous = None
+        status = media.video_status if pane != 3 and media.frame is None else ''
+        text = (status, media.caption(pane))
+        if text != previous:
+            for tag, value in zip(('S', 'L'), text):
+                clean = ' '.join(value.split())[:180]
+                os.write(fd, f'{tag}{pane}{clean}\n'.encode())
+            previous = text
+        if not pending and (ready or time.monotonic() - sent > 1):
+            pending = media.render(pane)
+            if pending:
+                os.write(fd, b'B%d\n' % pane)
+                ready = False
+        # Yield between chunks so spectrum, touch and text never queue behind a JPEG.
+        if pending:
+            chunk, pending = pending[:1536], pending[1536:]
+            os.write(fd, b'D' + chunk + b'\n')
+            if not pending:
+                os.write(fd, b'E%d\n' % pane)
+                sent = time.monotonic()
 
 
 if __name__ == "__main__":
