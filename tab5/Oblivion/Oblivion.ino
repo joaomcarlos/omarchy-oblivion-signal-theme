@@ -422,8 +422,10 @@ void loop() {
     if (repaint && pane == 3) {
       repaint = false;
       // Only the center of the FFT heading changes between lyric lines.
-      lcd.fillRect(324, 184, 632, 66, bg);
-      caption(lcd, lyric.length() ? lyric : statusText, 191, lyric.length() ? ice : muted);
+      lcd.setClipRect(324, 198, 632, 62);
+      lcd.fillRect(324, 198, 632, 62, bg);
+      caption(lcd, lyric.length() ? lyric : statusText, 205, lyric.length() ? ice : muted);
+      lcd.clearClipRect();
     } else if (repaint) {
       repaint = false;
       if (hasVideo) {
