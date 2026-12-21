@@ -19,6 +19,9 @@ std::atomic<int> decoded{0};
 uint32_t epoch, submitted;
 size_t payload;
 bool busy;
+int videoX = 640;
+bool spectrumPixel[1280];
+M5Canvas *front = &picture, *nextFrame = &back;
 
 void decodeVideo(void*) {
   for (;;) {
@@ -26,7 +29,7 @@ void decodeVideo(void*) {
     size_t length = 0;
     bool ok = !mbedtls_base64_decode(jpeg, sizeof jpeg, &length,
                                     (unsigned char*)encoded, payload) &&
-              back.drawJpg(jpeg, length);
+              nextFrame->drawJpg(jpeg, length);
     decoded.store(ok ? 1 : -1);
   }
 }
@@ -38,12 +41,15 @@ void paintVideo() {
   auto cfg = panel->config();
   int rotation = (lcd.getRotation() + cfg.offset_rotation) & 3;
   if (!fb || cfg.panel_width != 720 || cfg.panel_height != 1280 || !(rotation & 1)) {
-    picture.pushRotateZoom(640, 452, 0, 2.f, 2.f);
+    front->pushRotateZoom(640, 452, 0, 2.f, 2.f);
+    videoX = 640;
     return;
   }
-  auto src = (uint16_t*)picture.getBuffer();
+  auto src = (uint16_t*)front->getBuffer();
   uint16_t tile[16][32];
-  for (int x = 0; x < 640; x += 16) {
+  int begin = videoX;
+  int end = pane == 1 ? min(640, begin + 32) : 640;
+  for (int x = begin; x < end; x += 16) {
     for (int y = 0; y < 264; y += 16) {
       int rows = min(16, 264-y);
       for (int j = 0; j < rows; ++j) {
@@ -56,17 +62,28 @@ void paintVideo() {
         int px = rotation == 3 ? 188+2*y : 532-2*(y+rows);
         int py = rotation == 3 ? 1278-2*(x+i) : 2*(x+i);
         auto dst = fb + 720*py + px;
-        memcpy(dst, tile[i], rows*4);
-        memcpy(dst+720, tile[i], rows*4);
+        // Leave active columns intact until the spectrum renderer replaces them.
+        int screenX = 2*(x+i) + (rotation == 3);
+        for (int half = 0; half < 2; ++half) {
+          auto out = dst + half*720;
+          if (pane != 1 || y < 32 || y >= 240 || !spectrumPixel[screenX ^ half])
+            memcpy(out, tile[i], rows*4);
+          else if (y == 224) {
+            int tail = rotation == 3 ? 24 : 0;
+            memcpy(out + tail, tile[i] + tail, 16);
+          }
+        }
       }
     }
   }
-  esp_cache_msync(fb, 1280*720*2, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-  if (videoCount == 1) {
+  int firstRow = rotation == 3 ? 1280-2*end : 2*begin;
+  esp_cache_msync(fb + firstRow*720, (end-begin)*2880, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+  videoX = end;
+  if (videoCount == 1 && pane != 1) {
     int matches = 0;
     for (int i = 0; i < 16; ++i) {
       int x = 170 + 17*i, y = 41 + 11*i;
-      matches += lcd.readPixel(x*2, 188+y*2) == picture.readPixel(x, y);
+      matches += lcd.readPixel(x*2, 188+y*2) == front->readPixel(x, y);
     }
     Serial.printf("RATE pixels=%d/16\n", matches);
   }
@@ -207,6 +224,8 @@ void setup() {
   controlsX = lcd.width() - margin - (2 * 137 + 124);
   baseline = lcd.height() - margin - 86;
   graphHeight = baseline - 260;
+  for (int i = 0; i < 48; ++i)
+    memset(spectrumPixel + bandX(i) + 3, 1, 18);
   column.setColorDepth(16);
   column.createSprite(18, graphHeight + 60);
   lcd.fillScreen(bg);
@@ -261,18 +280,28 @@ void loop() {
     } else if (line.length() < 1600)
       line += ch;
   }
-  int result = decoded.exchange(0);
+  // Spend spare loop time on one background strip. Never wait for video.
+  if (pane == 1 && hasVideo && videoX < 640 && now - lastFrame < 13) {
+    int left = videoX * 2;
+    paintVideo();
+    for (int i = 0; i < 48; ++i)
+      if (bandX(i)+21 > left && bandX(i)+3 < 2*videoX) oldHeight[i] = graphHeight + 8;
+    now = millis();
+  }
+  int result = (pane == 1 && hasVideo && videoX < 640) ? 0 : decoded.exchange(0);
   if (result) {
     if (result > 0 && submitted == epoch) {
-      memcpy(picture.getBuffer(), back.getBuffer(), 640*264*2);
-      hasVideo = repaint = true;
+      std::swap(front, nextFrame);
+      videoX = 0;
+      hasVideo = true;
+      repaint = pane != 1;
       ++videoCount;
     }
     busy = false;
     Serial.println("K");
   }
   if (now - lastFrame < 16) {
-    delay(1);
+    if (pane != 1 || !hasVideo || videoX == 640 || now - lastFrame >= 13) delay(1);
     return;
   }
   float dt = min<uint32_t>(100, now - lastFrame) / 1000.f;
@@ -302,7 +331,10 @@ void loop() {
   if (pane) {
     if (repaint) {
       repaint = false;
-      if (hasVideo) paintVideo();
+      if (hasVideo) {
+        videoX = 0;
+        paintVideo();
+      }
       else lcd.fillRect(0, 184, 1280, 536, bg);
       caption(statusText, pane == 1 ? 192 : 410, muted);
       caption(lyric, pane == 3 ? 210 : 630, pane == 3 ? ice : 0xffffffu);
@@ -336,7 +368,7 @@ void loop() {
     int x = bandX(i) + 3;
     bool accent = i == selected;
     if (pane == 1 && hasVideo) {
-      auto src = (uint16_t*)picture.getBuffer();
+      auto src = (uint16_t*)front->getBuffer();
       auto dst = (uint16_t*)column.getBuffer();
       int top = graphHeight + 10 - max(max(h, cap), max(oldHeight[i], oldCap[i]));
       for (int y = top; y < graphHeight + 60; ++y) {
