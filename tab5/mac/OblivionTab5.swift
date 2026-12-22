@@ -883,6 +883,7 @@ final class MediaBridge {
             let selected = ids[((offset % ids.count) + ids.count) % ids.count]
             let stream = self.output(ytDlp, [
                 "--ignore-config", "--no-cache-dir", "--no-playlist", "--socket-timeout", "8",
+                "--extractor-args", "youtube:player_client=visionos",
                 "-f", "bv[height<=480][protocol=https]/b[protocol=https]",
                 "-g", "https://www.youtube.com/watch?v=\(selected)",
             ]).trimmingCharacters(in: .whitespacesAndNewlines)
