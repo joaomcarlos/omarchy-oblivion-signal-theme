@@ -663,6 +663,9 @@ void loop() {
     int x = t.x - controlsX;
     if (t.y >= 42 && t.y < 154 && x >= 0 && x < 398 && x % 137 < 124) {
       if (connected) videoLink.println("PTN"[x / 137]);
+    } else if ((pane == 1 || pane == 2 || pane == 4) &&
+               (t.x < 128 || t.x >= lcd.width() - 128)) {
+      videoLink.println(t.x < 128 ? "SRC-" : "SRC+");
     } else {
       pane = (pane + 1) % 5;
       drawPane();

@@ -8,6 +8,38 @@ from PIL import Image
 
 
 class PaneTest(unittest.TestCase):
+    def test_video_source_navigation(self):
+        from unittest.mock import patch
+        from media import Media
+        media = Media()
+        props = {'Metadata': {'mpris:trackid': 'a'}, 'Position': 12000000}
+        with patch('media.threading.Thread'), patch('media.video', return_value=['a', 'b', 'c']) as search, \
+                patch.object(media, 'decode') as decode:
+            def play(pane, step=0):
+                media.switch_source(step)
+                media.update(pane, props)
+                # Simulate playback through the end of the track.
+                media.play(media.generation, 'song', 'artist', 13)
+                return decode.call_args.args[1]
+
+            self.assertEqual(play(1), 'a')
+            generation = media.generation
+            media.update(2, props)
+            media.update(4, props)
+            self.assertEqual(media.generation, generation)
+            self.assertEqual(play(4, 1), 'b')
+            media.update(3, props)
+            media.update(0, props)
+            self.assertEqual(play(1), 'b')
+            self.assertEqual(play(1, -1), 'a')
+            self.assertEqual(play(1, -1), 'c')
+            self.assertEqual(play(1, 1), 'a')
+            self.assertEqual(search.call_count, 1)
+            self.assertEqual(play(1, 1), 'b')
+            props['Metadata']['mpris:trackid'] = 'other'
+            self.assertEqual(play(2), 'a')
+            self.assertEqual(search.call_count, 2)
+
     @patch('media.threading.Thread')
     def test_spotify_clock_and_track_changes(self, worker):
         media = Media()

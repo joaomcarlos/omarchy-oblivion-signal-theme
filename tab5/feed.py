@@ -77,6 +77,9 @@ def stream(fd, cava, player):
                         print(msg.decode(errors='replace'), flush=True)
                     if msg == b'K':
                         ready = True
+                    elif msg in (b'SRC-', b'SRC+') and pane in (1, 2, 4):
+                        media.switch_source(1 if msg == b'SRC+' else -1)
+                        refresh = 0
                     elif msg in ACTIONS:
                         try:
                             player.call_sync(ACTIONS[msg], None, Gio.DBusCallFlags.NONE, 500, None)

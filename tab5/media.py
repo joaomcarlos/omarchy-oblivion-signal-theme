@@ -123,8 +123,33 @@ class MotionCheck:
         return position - self.changed >= 8
 
 
+class VideoSources:
+    def __init__(self):
+        self.urls = []
+        self.results = None
+        self.index = 0
+        self.lock = threading.Lock()
+
+    def resolve(self, args, index):
+        # Only decoder workers wait for network lookups. A seek may overlap a search.
+        with self.lock:
+            if self.results is None:
+                self.results = iter(video(*args, int(time.time() // 3600)))
+            while index < 0 or index >= len(self.urls):
+                url = next(self.results, None)
+                if url is None:
+                    break
+                if url not in self.urls:
+                    self.urls.append(url)
+            if self.urls:
+                return index % len(self.urls)
+
+
 class Media:
     def __init__(self):
+        self.source_step = 0
+        self.source_track = None
+        self.sources = VideoSources()
         self.key = None
         self.sent_frame = None
         self.lines = []
@@ -145,13 +170,20 @@ class Media:
         playing = props.get('PlaybackStatus') == 'Playing'
         seek = abs(pos - self.position()) > .75
         self.clock = pos, time.monotonic(), playing
-        key = (track, pane in (1, 2, 4), pane in (3, 4)) if pane and track else None
-        if self.key == key and not seek:
+        step, self.source_step = self.source_step, 0
+        if track != self.source_track:
+            self.source_track = track
+            self.sources = VideoSources()
+            step = 0
+        # All video panes already fetch lyrics for fallback.
+        key = (track, pane in (1, 2, 4)) if pane and track else None
+        if self.key == key and not seek and not step:
             return
         if key == self.key and not key:
             return
         self.key = key
         self.generation += 1
+        self.sources.index += step
         if self.decoder and self.decoder.poll() is None:
             self.decoder.kill()
         self.frame = None
@@ -165,10 +197,9 @@ class Media:
         if key[1]:
             self.video_status = 'Finding video...'
             threading.Thread(target=self.play, args=(self.generation, title, artist, duration), daemon=True).start()
-        if key[1] or key[2]:
-            self.lyric_status = 'Finding lyrics...'
-            threading.Thread(target=self.fetch, args=(self.generation, title, artist,
-                             meta.get('xesam:album', ''), duration), daemon=True).start()
+        self.lyric_status = 'Finding lyrics...'
+        threading.Thread(target=self.fetch, args=(self.generation, title, artist,
+                         meta.get('xesam:album', ''), duration), daemon=True).start()
 
     def fetch(self, generation, *args):
         try:
@@ -180,12 +211,23 @@ class Media:
             self.lines = lines
             self.lyric_status = ''
 
+    def switch_source(self, step):
+        if self.key and self.key[1]:
+            self.source_step += step
+
     def play(self, generation, *args):
+        sources = self.sources
+        index = sources.index
+        tried = set()
         try:
-            for url in video(*args, int(time.time() // 3600)):
-                if generation != self.generation:
-                    return
-                self.decode(generation, url)
+            while generation == self.generation:
+                index = sources.resolve(args, index)
+                if generation != self.generation or index is None or index in tried:
+                    break
+                sources.index = index
+                tried.add(index)
+                self.decode(generation, sources.urls[index])
+                index += 1
                 if generation != self.generation:
                     return
                 self.frame = None
