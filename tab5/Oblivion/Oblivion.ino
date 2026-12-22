@@ -56,7 +56,17 @@ int videoCount;
 #include <esp_cache.h>
 #include <atomic>
 M5Canvas back(&lcd);
-TaskHandle_t decoder;
+TaskHandle_t decoder, presenter;
+SemaphoreHandle_t presented;
+bool presenting;
+
+// Only the main loop swaps buffers or changes overlay state. The presenter
+// owns the front buffer while USB and the JPEG engine fill the back buffer.
+void finishVideo() {
+  if (!presenting) return;
+  xSemaphoreTake(presented, portMAX_DELAY);
+  presenting = false;
+}
 std::atomic<int> decoded{0};
 uint32_t epoch, submitted;
 size_t payload;
@@ -351,7 +361,16 @@ void cacheLyric() {
   }
 }
 
+void presentVideo(void*) {
+  for (;;) {
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    paintVideo();
+    xSemaphoreGive(presented);
+  }
+}
+
 void receiveFrame(uint32_t now) {
+  if (line.length() && strchr("LSVM", line[0])) finishVideo();
   if (line[0] == 'B') {
     receiving = !busy && pane && line[1] == '0' + pane &&
                 (pane != 1 || (bandsFront && bandsBack));
@@ -456,6 +475,8 @@ void setup() {
   xTaskCreatePinnedToCore(decodeVideo, "video", 16384, nullptr, 1, &decoder, 0);
   picture.setColorDepth(16);
   picture.createSprite(640, 264);
+  presented = xSemaphoreCreateBinary();
+  if (presented) xTaskCreatePinnedToCore(presentVideo, "present", 8192, nullptr, 1, &presenter, 0);
   drawPane();
 }
 
@@ -530,6 +551,7 @@ void loop() {
   int result = (pane == 1 && hasVideo && videoX < 640) ? 0 : decoded.exchange(0);
   if (result) {
     if (result > 0 && submitted == epoch) {
+      finishVideo();
       std::swap(front, nextFrame);
       std::swap(rawFront, rawBack);
       nativeFront = nativeBack;
@@ -543,9 +565,13 @@ void loop() {
     videoLink.println("K");
   }
   if (repaint && hasVideo && pane != 1) {
+    finishVideo();
     if (pane == 4) cacheLyric();
     videoX = 0;
-    paintVideo();
+    if (presenter && nativeFront && videoCount != 1) {
+      presenting = true;
+      xTaskNotifyGive(presenter);
+    } else paintVideo();
     repaint = false;
     now = millis();
   }
@@ -558,6 +584,7 @@ void loop() {
   M5.update();
   auto t = M5.Touch.getDetail();
   if (t.wasPressed()) {
+    finishVideo();
     int x = t.x - controlsX;
     if (t.y >= 42 && t.y < 154 && x >= 0 && x < 398 && x % 137 < 124) {
       if (connected) videoLink.println("PTN"[x / 137]);
@@ -566,8 +593,10 @@ void loop() {
       drawPane();
     }
   }
-  if (now - lastMeta > 3000)
+  if (now - lastMeta > 3000) {
+    finishVideo();
     track("");
+  }
   if (pane) {
     if (repaint && pane == 3) {
       repaint = false;
@@ -600,6 +629,8 @@ void loop() {
       for (int i = 0; i < 48; ++i) oldCap[i] = -1;
     }
     if (now - lastReport >= 2000) {
+      finishVideo();
+      now = millis();
       float rate = 1000.f / (now - lastReport);
       if (pane == 3 || (pane == 1 && hasVideo)) {
         int hits = 0;
