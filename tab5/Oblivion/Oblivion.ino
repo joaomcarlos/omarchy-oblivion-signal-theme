@@ -61,6 +61,11 @@ bool blendSpectrum() {
   auto fb = (uint16_t*)static_cast<lgfx::Panel_DSI*>(lcd.panel())->config_detail().buffer;
   if (!fb) return false;
   int x = (reversePanel ? 188 : 4) + blendOffset;
+  if (newBackground) {
+    int base = reversePanel ? 188 : 4;
+    for (int y = 0; y < 1280; ++y)
+      memcpy(fftVideo + y*528, fb + y*720 + base, 528*sizeof(uint16_t));
+  }
   for (int y = 0; y < 1280; ++y) {
     auto background = fftVideo + y*528 + blendOffset;
     auto ink = fftInk + y*528 + blendOffset;
@@ -179,15 +184,8 @@ void paintVideo() {
     op.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
     op.rotation_angle = rotation == 3 ? PPA_SRM_ROTATION_ANGLE_90 : PPA_SRM_ROTATION_ANGLE_270;
     op.scale_x = op.scale_y = 2;
-    if (spectrumVideo() && fftInk) {
-      op.out.buffer = fftVideo;
-      op.out.buffer_size = layerBytes;
-      op.out.pic_w = 528;
-      op.out.block_offset_x = 0;
-      fftReady = ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK;
-      return;
-    }
     bool scaled = ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK;
+    if (spectrumVideo()) fftReady = scaled;
     if (scaled && !withLyrics) firstY = 264;
     if (scaled && withLyrics && blender && stripVideo && stripInk && sampleX >= 0) {
       // Compose the upper strip off-screen so no frame can erase the text.
