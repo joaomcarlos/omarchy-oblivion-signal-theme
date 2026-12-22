@@ -3,11 +3,16 @@ import io
 import unittest
 from unittest.mock import patch
 
-from media import Media, MotionCheck, SIZE, source_rank, video
+from media import Media, MotionCheck, SIZE, panel_text, source_rank, video
 from PIL import Image
 
 
 class PaneTest(unittest.TestCase):
+    def test_lyrics_are_limited_to_panel_font(self):
+        self.assertEqual(panel_text('Caf\u00e9 \u2014 I\u2019m singing\u2026'),
+                         "Cafe - I'm singing...")
+        self.assertTrue(panel_text('Stra\u00dfe \u00c6sir \u041f\u043e\u043b').isascii())
+
     def test_video_source_navigation(self):
         from unittest.mock import patch
         from media import Media

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import time
+import unicodedata
 from urllib.parse import urlencode
 from urllib.request import urlopen
 
@@ -18,6 +19,27 @@ from PIL import Image, ImageChops, ImageOps, ImageStat
 
 SIZE = (640, 264)
 FPS = 60
+PANEL_PUNCTUATION = str.maketrans({
+    '\u00a0': ' ', '\u2010': '-', '\u2011': '-', '\u2012': '-', '\u2013': '-',
+    '\u2014': '-', '\u2018': "'", '\u2019': "'", '\u201a': "'", '\u201b': "'",
+    '\u201c': '"', '\u201d': '"', '\u201e': '"', '\u201f': '"', '\u2026': '...',
+    '\u2122': '(TM)', '\u00df': 'ss', '\u00e6': 'ae', '\u00c6': 'AE',
+    '\u00f8': 'o', '\u00d8': 'O', '\u0153': 'oe', '\u0152': 'OE',
+    '\u0142': 'l', '\u0141': 'L',
+})
+
+
+def panel_text(text):
+    normalized = unicodedata.normalize('NFKD', text.translate(PANEL_PUNCTUATION))
+    output = []
+    for char in normalized:
+        if 0x20 <= ord(char) <= 0x7e:
+            output.append(char)
+        elif char.isspace():
+            output.append(' ')
+        elif not unicodedata.combining(char):
+            output.append('?')
+    return ''.join(output)
 
 
 @lru_cache(maxsize=16)
@@ -311,4 +333,4 @@ class Media:
         if not lines:
             return self.lyric_status if pane in (3, 6) or self.frame is not None else ''
         index = bisect.bisect_right(lines, self.position(), key=lambda row: row[0]) - 1
-        return lines[index][1] if index >= 0 else ''
+        return panel_text(lines[index][1]) if index >= 0 else ''
