@@ -15,6 +15,7 @@ alignas(64) uint8_t jpeg[24576];
 #include <driver/jpeg_decode.h>
 #include <driver/ppa.h>
 #include <driver/usb_serial_jtag.h>
+#include <esp_cache.h>
 
 // Own the USB peripheral from startup. Serial.end() drives both data pins low.
 class VideoLink : public Print {
@@ -57,27 +58,18 @@ uint16_t *inkRow(int x) {
 int inkOffset(int y) { return reversePanel ? y-188 : 715-y; }
 
 bool blendSpectrum() {
-  ppa_blend_oper_config_t mix = {};
-  mix.in_bg.buffer = fftVideo;
-  mix.in_bg.pic_w = 528;
-  mix.in_bg.block_w = blendWidth;
-  mix.in_bg.block_offset_x = blendOffset;
-  mix.in_bg.pic_h = mix.in_bg.block_h = 1280;
-  mix.in_bg.blend_cm = PPA_BLEND_COLOR_MODE_RGB565;
-  mix.in_fg = mix.in_bg;
-  mix.in_fg.buffer = fftInk;
-  mix.bg_alpha_update_mode = PPA_ALPHA_FIX_VALUE;
-  mix.bg_alpha_fix_val = 255;
-  mix.fg_alpha_update_mode = PPA_ALPHA_FIX_VALUE;
-  mix.fg_alpha_fix_val = 255;
-  mix.fg_ck_en = true;
-  mix.out.buffer = static_cast<lgfx::Panel_DSI*>(lcd.panel())->config_detail().buffer;
-  mix.out.buffer_size = 720*1280*2;
-  mix.out.pic_w = 720;
-  mix.out.pic_h = 1280;
-  mix.out.block_offset_x = (reversePanel ? 188 : 4) + blendOffset;
-  mix.out.blend_cm = PPA_BLEND_COLOR_MODE_RGB565;
-  return ppa_do_blend(blender, &mix) == ESP_OK;
+  auto fb = (uint16_t*)static_cast<lgfx::Panel_DSI*>(lcd.panel())->config_detail().buffer;
+  if (!fb) return false;
+  int x = (reversePanel ? 188 : 4) + blendOffset;
+  for (int y = 0; y < 1280; ++y) {
+    auto background = fftVideo + y*528 + blendOffset;
+    auto ink = fftInk + y*528 + blendOffset;
+    auto out = fb + y*720 + x;
+    for (int i = 0; i < blendWidth; ++i)
+      out[i] = ink[i] ? __builtin_bswap16(ink[i]) : background[i];
+  }
+  esp_cache_msync(fb, 720*1280*sizeof(uint16_t), ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+  return true;
 }
 constexpr size_t decodedBytes = 640 * 272 * 2;  // 4:2:0 MCU padding
 uint16_t *rawFront, *rawBack;
@@ -93,7 +85,6 @@ M5Canvas peakStrip(&lcd);
 constexpr int fftTitleY = 207, fftNumbersY = 680, peakWidth = 15 * 18;
 constexpr uint32_t grid = 0x172836u;
 int videoCount;
-#include <esp_cache.h>
 #include <atomic>
 M5Canvas back(&lcd);
 TaskHandle_t decoder, presenter;
@@ -664,7 +655,7 @@ void fftLabel(int x, int y, const String &text, int size, uint32_t color, int wi
     auto mask = (uint16_t*)lyricMask.getBuffer();
     for (int i = x; i < x+width; ++i)
       for (int j = 0; j < size*8; ++j)
-        inkRow(i)[inkOffset(y+j)] = __builtin_bswap16(mask[(row+j)*1280+i]);
+        inkRow(i)[inkOffset(y+j)] = mask[(row+j)*1280+i];
   }
 }
 
@@ -791,7 +782,7 @@ void loop() {
         auto pixels = (uint16_t*)lyricMask.getBuffer();
         for (int x = 0; x < 1280; ++x)
           for (int y = 48; y < 120; ++y)
-            inkRow(x)[inkOffset(lyricTop+y)] = __builtin_bswap16(pixels[y*1280+x]);
+            inkRow(x)[inkOffset(lyricTop+y)] = pixels[y*1280+x];
       }
       if (hasVideo) {
         repaint = false;
