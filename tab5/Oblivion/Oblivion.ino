@@ -15,7 +15,6 @@ alignas(64) uint8_t jpeg[24576];
 #include <driver/jpeg_decode.h>
 #include <driver/ppa.h>
 #include <driver/usb_serial_jtag.h>
-#include <esp_cache.h>
 
 // Own the USB peripheral from startup. Serial.end() drives both data pins low.
 class VideoLink : public Print {
@@ -58,23 +57,23 @@ uint16_t *inkRow(int x) {
 int inkOffset(int y) { return reversePanel ? y-188 : 715-y; }
 
 bool blendSpectrum() {
-  auto fb = (uint16_t*)static_cast<lgfx::Panel_DSI*>(lcd.panel())->config_detail().buffer;
-  if (!fb) return false;
-  int x = (reversePanel ? 188 : 4) + blendOffset;
-  if (newBackground) {
-    int base = reversePanel ? 188 : 4;
-    for (int y = 0; y < 1280; ++y)
-      memcpy(fftVideo + y*528, fb + y*720 + base, 528*sizeof(uint16_t));
-  }
-  for (int y = 0; y < 1280; ++y) {
-    auto background = fftVideo + y*528 + blendOffset;
-    auto ink = fftInk + y*528 + blendOffset;
-    auto out = fb + y*720 + x;
-    for (int i = 0; i < blendWidth; ++i)
-      out[i] = ink[i] ? __builtin_bswap16(ink[i]) : background[i];
-  }
-  esp_cache_msync(fb, 720*1280*sizeof(uint16_t), ESP_CACHE_MSYNC_FLAG_DIR_C2M);
-  return true;
+  ppa_blend_oper_config_t mix = {};
+  mix.in_bg.buffer = fftVideo;
+  mix.in_bg.pic_w = 528;
+  mix.in_bg.block_w = blendWidth;
+  mix.in_bg.block_offset_x = blendOffset;
+  mix.in_bg.pic_h = mix.in_bg.block_h = 1280;
+  mix.in_bg.blend_cm = PPA_BLEND_COLOR_MODE_RGB565;
+  mix.in_fg = mix.in_bg;
+  mix.in_fg.buffer = fftInk;
+  mix.fg_ck_en = true;
+  mix.out.buffer = static_cast<lgfx::Panel_DSI*>(lcd.panel())->config_detail().buffer;
+  mix.out.buffer_size = 720*1280*2;
+  mix.out.pic_w = 720;
+  mix.out.pic_h = 1280;
+  mix.out.block_offset_x = (reversePanel ? 188 : 4) + blendOffset;
+  mix.out.blend_cm = PPA_BLEND_COLOR_MODE_RGB565;
+  return ppa_do_blend(blender, &mix) == ESP_OK;
 }
 constexpr size_t decodedBytes = 640 * 272 * 2;  // 4:2:0 MCU padding
 uint16_t *rawFront, *rawBack;
@@ -90,6 +89,7 @@ M5Canvas peakStrip(&lcd);
 constexpr int fftTitleY = 207, fftNumbersY = 680, peakWidth = 15 * 18;
 constexpr uint32_t grid = 0x172836u;
 int videoCount;
+#include <esp_cache.h>
 #include <atomic>
 M5Canvas back(&lcd);
 TaskHandle_t decoder, presenter;
@@ -109,8 +109,7 @@ size_t payload;
 bool busy;
 int videoX = 640;
 bool spectrumPixel[1280], prepareBands;
-constexpr int graphMaxHeight = 408, graphRows = 466;
-constexpr int bandPixels = graphRows * 18;
+constexpr int bandPixels = 410 * 18;
 uint16_t *bandsFront, *bandsBack;
 M5Canvas *front = &picture, *nextFrame = &back;
 
@@ -145,7 +144,7 @@ void decodeVideo(void*) {
       for (int i = 0; i < 48; ++i) {
         int x = bandX(i) + 3;
         auto out = bandsBack + i*bandPixels;
-        for (int y = 0; y < graphRows; y += 2, out += 36) {
+        for (int y = 0; y < 410; y += 2, out += 36) {
           auto row = src + (31 + y/2)*640;
           for (int j = 0; j < 18; ++j) out[j] = row[(x+j)/2];
           memcpy(out+18, out, 36);
@@ -184,8 +183,15 @@ void paintVideo() {
     op.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
     op.rotation_angle = rotation == 3 ? PPA_SRM_ROTATION_ANGLE_90 : PPA_SRM_ROTATION_ANGLE_270;
     op.scale_x = op.scale_y = 2;
+    if (spectrumVideo() && fftInk) {
+      op.out.buffer = fftVideo;
+      op.out.buffer_size = layerBytes;
+      op.out.pic_w = 528;
+      op.out.block_offset_x = 0;
+      fftReady = ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK;
+      return;
+    }
     bool scaled = ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK;
-    if (spectrumVideo()) fftReady = scaled;
     if (scaled && !withLyrics) firstY = 264;
     if (scaled && withLyrics && blender && stripVideo && stripInk && sampleX >= 0) {
       // Compose the upper strip off-screen so no frame can erase the text.
@@ -307,10 +313,10 @@ int frameCount, selected = -1, oldHeight[48], oldCap[48];
 String line, metadata;
 bool playing, connected;
 constexpr int heartBoxWidth = 560, heartBoxHeight = 440;
-constexpr uint32_t doubleTapMs = 650, heartDurationMs = 800;
+constexpr uint32_t doubleTapMs = 350, heartDurationMs = 800;
 M5Canvas heartBackground(&lcd), heartOverlay(&lcd);
 uint32_t lastCenterTap, heartStarted, lastHeartPaint;
-bool heartPainted, heartLiked;
+bool heartPainted;
 
 void label(int x, int y, String s, int size, uint32_t color, int width) {
   lcd.fillRect(x, y, width, size * 8, bg);
@@ -331,22 +337,10 @@ int contentWidth, controlsX, baseline, graphHeight;
 int bandX(int i) { return margin + i * (contentWidth - 24) / 47; }
 
 uint16_t fadeHeartPixel(uint16_t base, float opacity) {
-  static constexpr uint16_t heartColor = lgfx::color565(255, 46, 92);
-  int r = ((base >> 11) & 31) * (1 - opacity) +
-          ((heartColor >> 11) & 31) * opacity;
-  int g = ((base >> 5) & 63) * (1 - opacity) +
-          ((heartColor >> 5) & 63) * opacity;
-  int b = (base & 31) * (1 - opacity) +
-          (heartColor & 31) * opacity;
+  int r = ((base >> 11) & 31) * (1 - opacity) + 31 * opacity;
+  int g = ((base >> 5) & 63) * (1 - opacity) + 28 * opacity;
+  int b = (base & 31) * (1 - opacity) + 9 * opacity;
   return (r << 11) | (g << 5) | b;
-}
-
-bool heartContains(int px, int py) {
-  int left = px - 160, right = px - 400, top = py - 150;
-  bool inside = left*left + top*top <= 120*120 ||
-                right*right + top*top <= 120*120;
-  if (py >= 190) inside |= abs(px - 280) * 220 <= (420 - py) * 240;
-  return inside;
 }
 
 void updateHeart(uint32_t now) {
@@ -368,11 +362,10 @@ void updateHeart(uint32_t now) {
   float opacity = elapsed < 250 ? 1.f : 1.f - (elapsed - 250.f) / (heartDurationMs - 250.f);
   for (int py = 30; py <= 420; ++py) {
     for (int px = 40; px <= 520; ++px) {
-      bool inside = heartContains(px, py);
-      bool paint = inside && (heartLiked ||
-          !heartContains(px-10, py) || !heartContains(px+10, py) ||
-          !heartContains(px, py-10) || !heartContains(px, py+10));
-      if (paint) {
+      int left = px - 160, right = px - 400, top = py - 150;
+      bool inside = left*left + top*top <= 120*120 || right*right + top*top <= 120*120;
+      if (py >= 190) inside |= abs(px - 280) * 220 <= (420 - py) * 240;
+      if (inside) {
         int index = py * heartBoxWidth + px;
         overlay[index] = fadeHeartPixel(base[index], opacity);
       }
@@ -538,8 +531,7 @@ void receiveFrame(uint32_t now) {
   if (line.length() == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '7') {
     pane = line[1] - '0';
     drawPane();
-  } else if (line == "H+" || line == "H-") {
-    heartLiked = line == "H+";
+  } else if (line == "H+") {
     heartStarted = now;
   } else if (line.startsWith("M")) {
     lastMeta = now;
@@ -584,11 +576,11 @@ void setup() {
   contentWidth = lcd.width() - 2 * margin;
   controlsX = lcd.width() - margin - (2 * 137 + 124);
   baseline = lcd.height() - margin - 86;
-  graphHeight = graphMaxHeight;
+  graphHeight = baseline - 260;
   for (int i = 0; i < 48; ++i)
     memset(spectrumPixel + bandX(i) + 3, 1, 18);
   column.setColorDepth(16);
-  column.createSprite(18, graphRows);
+  column.createSprite(18, graphHeight + 60);
   lcd.fillScreen(bg);
   lcd.setTextWrap(false);
   metadata = "?";
@@ -622,7 +614,6 @@ void drawPane() {
   frameCount = videoCount = 0;
   lastReport = millis();
   drawToggles();
-  baseline = lcd.height() - (spectrumVideo() ? 52 : margin + 86);
   graphHeight = baseline - ((layers[pane] & Lyrics) ? 310 : 260);
   for (int &height : oldHeight) height = 0;
   fftReady = newBackground = false;
@@ -653,7 +644,7 @@ void fftLabel(int x, int y, const String &text, int size, uint32_t color, int wi
     auto mask = (uint16_t*)lyricMask.getBuffer();
     for (int i = x; i < x+width; ++i)
       for (int j = 0; j < size*8; ++j)
-        inkRow(i)[inkOffset(y+j)] = mask[(row+j)*1280+i];
+        inkRow(i)[inkOffset(y+j)] = __builtin_bswap16(mask[(row+j)*1280+i]);
   }
 }
 
@@ -665,7 +656,7 @@ void drawFFTLabels() {
       lcd.drawFastHLine(24, y, contentWidth, grid);
   for (int i = 0; i < 48; i++) {
     oldCap[i] = -1;
-    if (!spectrumVideo() && (!i || (i + 1) % 12 == 0))
+    if (!i || (i + 1) % 12 == 0)
       fftLabel(bandX(i), fftNumbersY, i ? String(i + 1) : "01", 2,
             muted, 24);
   }
@@ -761,7 +752,6 @@ void loop() {
     } else if (connected && t.x >= 128 && t.x < lcd.width() - 128) {
       if (lastCenterTap && now - lastCenterTap <= doubleTapMs) {
         videoLink.println("HEART");
-        videoLink.println("RATE heart=sent");
         lastCenterTap = 0;
       } else lastCenterTap = now;
     }
@@ -780,7 +770,7 @@ void loop() {
         auto pixels = (uint16_t*)lyricMask.getBuffer();
         for (int x = 0; x < 1280; ++x)
           for (int y = 48; y < 120; ++y)
-            inkRow(x)[inkOffset(lyricTop+y)] = pixels[y*1280+x];
+            inkRow(x)[inkOffset(lyricTop+y)] = __builtin_bswap16(pixels[y*1280+x]);
       }
       if (hasVideo) {
         repaint = false;
@@ -858,13 +848,8 @@ void loop() {
     int x = bandX(i) + 3;
     bool accent = i == selected;
     if (spectrumVideo() && hasVideo && nativeFront) {
-      uint16_t band[graphRows] = {};
-      int blockOffset = inkOffset(reversePanel ? baseline - graphMaxHeight
-                                               : baseline + 47);
-      auto put = [&](int y, uint16_t c) {
-        int offset = inkOffset(y) - blockOffset;
-        if (offset >= 0 && offset < graphRows) band[offset] = c;
-      };
+      uint16_t band[400] = {};
+      auto put = [&](int y, uint16_t c) { band[reversePanel ? y-260 : 659-y] = c; };
       uint16_t color = accent ? lgfx::color565(255,117,73) : lgfx::color565(183,217,237);
       for (int pos = 0; pos < h; pos += 10)
         for (int j = 1; j <= min(6, h-pos); ++j) put(baseline-pos-j, color);
@@ -880,9 +865,9 @@ void loop() {
       }
       int extent = oldCap[i] < 0 ? graphHeight : max(max(h, cap), max(oldHeight[i], oldCap[i]));
       dirtyHeight = max(dirtyHeight, extent);
-      int start = inkOffset(reversePanel ? baseline - extent : baseline + 47);
+      int start = reversePanel ? 350-extent : 0;
       for (int j = x; j < x+18; ++j)
-        memcpy(inkRow(j)+start, band+(start-blockOffset), (extent+48)*2);
+        memcpy(inkRow(j)+(reversePanel ? 72 : 56)+start, band+start, (extent+50)*2);
       oldHeight[i] = h;
       oldCap[i] = cap;
       continue;
@@ -891,7 +876,7 @@ void loop() {
       auto dst = (uint16_t*)column.getBuffer();
       int top = graphHeight + 10 - max(max(h, cap), max(oldHeight[i], oldCap[i]));
       int offset = top * 18;
-      int sourceOffset = offset + (graphMaxHeight-graphHeight)*18;
+      int sourceOffset = offset + (350-graphHeight)*18;
       memcpy(dst + offset, bandsFront + i*bandPixels + sourceOffset,
              (bandPixels-sourceOffset)*sizeof(uint16_t));
     } else {
@@ -950,8 +935,8 @@ void loop() {
     finishVideo();
     // A held background only needs the rows touched by the current spectrum.
     bool full = newBackground || refreshPeak;
-    blendWidth = full ? 528 : (dirtyHeight + 48 + 15) & ~15;
-    blendOffset = full ? 0 : (reversePanel ? 528-blendWidth : 0);
+    blendWidth = full ? 528 : (dirtyHeight + 50 + 15) & ~15;
+    blendOffset = full ? 0 : (reversePanel ? 472-blendWidth : 56);
     if (newBackground && fftReady) ++videoCount;
     newBackground = false;
     if (fftReady && presenter) {

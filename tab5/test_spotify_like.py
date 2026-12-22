@@ -12,10 +12,12 @@ class SpotifyLikeTest(unittest.TestCase):
         with patch.object(spotify_like, 'spotify_window', return_value=(object(), '0xabc')), \
              patch.object(spotify_like, 'saved', side_effect=states), \
              patch.object(spotify_like, 'current', return_value=True), \
-             patch.object(spotify_like, 'send_save_shortcut') as shortcut, \
+             patch.object(spotify_like.subprocess, 'run') as run, \
              patch.object(spotify_like.time, 'sleep'):
             result = spotify_like.toggle(TRACK)
-        shortcut.assert_called_once()
+        command = run.call_args.args[0][2]
+        self.assertIn('address:0xabc', command)
+        self.assertIn('ALT SHIFT', command)
         return result
 
     def test_reports_like(self):
@@ -28,9 +30,9 @@ class SpotifyLikeTest(unittest.TestCase):
         with patch.object(spotify_like, 'spotify_window', return_value=(object(), '0xabc')), \
              patch.object(spotify_like, 'saved', return_value=False), \
              patch.object(spotify_like, 'current', return_value=False), \
-             patch.object(spotify_like, 'send_save_shortcut') as shortcut:
+             patch.object(spotify_like.subprocess, 'run') as run:
             self.assertEqual(spotify_like.toggle(TRACK), '?')
-        shortcut.assert_not_called()
+        run.assert_not_called()
 
 
 if __name__ == '__main__':
