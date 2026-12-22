@@ -15,7 +15,7 @@ constexpr size_t decodedBytes = 640 * 272 * 2;  // 4:2:0 MCU padding
 uint16_t *rawFront, *rawBack;
 bool nativeFront, nativeBack;
 size_t used;
-bool receiving, hasVideo, repaint;
+bool receiving, hasVideo, repaint, binaryFrame;
 String lyric, statusText, cachedLyric;
 constexpr int lyricTop = 604, lyricHeight = 96;
 M5Canvas lyricMask(&lcd);
@@ -43,8 +43,8 @@ M5Canvas *front = &picture, *nextFrame = &back;
 void decodeVideo(void*) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    size_t length = 0;
-    bool ok = !mbedtls_base64_decode(jpeg, sizeof jpeg, &length,
+    size_t length = payload;
+    bool ok = binaryFrame || !mbedtls_base64_decode(jpeg, sizeof jpeg, &length,
                                     (unsigned char*)encoded, payload);
     nativeBack = false;
     if (ok && jpegEngine && rawBack && rawFront) {
@@ -292,14 +292,26 @@ void receiveFrame(uint32_t now) {
   if (line[0] == 'B') {
     receiving = !busy && pane && line[1] == '0' + pane &&
                 (pane != 1 || (bandsFront && bandsBack));
+    if (receiving) binaryFrame = line[2] == 'J';
     used = 0;
-  } else if (line[0] == 'D') {
+  } else if (line[0] == 'J' && receiving && binaryFrame) {
+    // Escape only LF and VT so commands can still interleave with JPEG chunks.
+    for (size_t i = 1; i < line.length(); ++i) {
+      uint8_t c = line[i];
+      if (c == 11) {
+        if (++i == line.length()) { receiving = false; break; }
+        c = line[i] ^ 32;
+      }
+      if (used == sizeof jpeg) { receiving = false; break; }
+      jpeg[used++] = c;
+    }
+  } else if (line[0] == 'D' && !binaryFrame) {
     if (receiving && used + line.length() - 1 <= sizeof encoded) {
       memcpy(encoded + used, line.c_str()+1, line.length()-1);
       used += line.length()-1;
     } else receiving = false;
   } else if (line[0] == 'E') {
-    if (receiving && line[1] == '0' + pane && used) {
+    if (receiving && line[1] == '0' + pane && used && (!binaryFrame || used <= sizeof jpeg)) {
       submitted = epoch;
       busy = true;
       payload = used;
@@ -343,8 +355,11 @@ void setup() {
   ppa_client_config_t client = {};
   client.oper_type = PPA_OPERATION_SRM;
   ppa_register_client(&client, &scaler);
-  rawFront = (uint16_t*)heap_caps_aligned_alloc(64, decodedBytes, MALLOC_CAP_SPIRAM);
-  rawBack = (uint16_t*)heap_caps_aligned_alloc(64, decodedBytes, MALLOC_CAP_SPIRAM);
+  jpeg_decode_memory_alloc_cfg_t output = {};
+  output.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER;
+  size_t allocated;
+  rawFront = (uint16_t*)jpeg_alloc_decoder_mem(decodedBytes, &output, &allocated);
+  rawBack = (uint16_t*)jpeg_alloc_decoder_mem(decodedBytes, &output, &allocated);
   lcd.setRotation(3);
   if (lcd.width() < lcd.height())
     lcd.setRotation(2);
