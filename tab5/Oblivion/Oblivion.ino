@@ -12,6 +12,7 @@ int pane;
 bool spectrumVideo() { return pane == 1 || pane == 5; }
 char encoded[32768];
 alignas(64) uint8_t jpeg[24576];
+alignas(64) uint8_t decodeJPEG[2][24576];
 #include <driver/jpeg_decode.h>
 #include <driver/ppa.h>
 #include <driver/usb_serial_jtag.h>
@@ -104,44 +105,58 @@ void finishVideo() {
   presenting = blending = false;
 }
 std::atomic<int> decoded{0};
+struct VideoJob {
+  uint8_t slot;
+  uint32_t epoch;
+  size_t bytes;
+  bool prepare;
+};
+QueueHandle_t decodeJobs, freeSlots;
 uint32_t epoch, submitted;
-size_t payload;
-bool busy;
+uint32_t stagedEpoch;
+size_t stagedBytes;
+bool busy, staged, stagedBinary, stagedPrepare;
 int videoX = 640;
-bool spectrumPixel[1280], prepareBands;
+bool spectrumPixel[1280];
 constexpr int graphMaxHeight = 455, graphRows = 505;
 constexpr int bandPixels = graphRows * 18;
 uint16_t *bandsFront, *bandsBack;
 M5Canvas *front = &picture, *nextFrame = &back;
 
 void decodeVideo(void*) {
+  VideoJob job;
   for (;;) {
-    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    if (xQueueReceive(decodeJobs, &job, portMAX_DELAY) != pdTRUE) continue;
+    if (job.epoch != epoch) {
+      xQueueSend(freeSlots, &job.slot, 0);
+      continue;
+    }
     xSemaphoreTake(rawFree, portMAX_DELAY);
-    size_t length = payload;
-    bool ok = binaryFrame || !mbedtls_base64_decode(jpeg, sizeof jpeg, &length,
-                                    (unsigned char*)encoded, payload);
+    auto frame = decodeJPEG[job.slot];
+    size_t length = job.bytes;
+    submitted = job.epoch;
     nativeBack = false;
-    if (ok && jpegEngine && rawBack && rawFront) {
+    bool ok = true;
+    if (jpegEngine && rawBack && rawFront) {
       jpeg_decode_cfg_t cfg = {};
       cfg.output_format = JPEG_DECODE_OUT_FORMAT_RGB565;
       cfg.rgb_order = JPEG_DEC_RGB_ELEMENT_ORDER_RGB;
       uint32_t written = 0;
       jpeg_decode_picture_info_t info = {};
-      nativeBack = jpeg_decoder_get_info(jpeg, length, &info) == ESP_OK &&
+      nativeBack = jpeg_decoder_get_info(frame, length, &info) == ESP_OK &&
                    info.width == 640 && info.height == 264 &&
-                   jpeg_decoder_process(jpegEngine, &cfg, jpeg, length, (uint8_t*)rawBack,
+                   jpeg_decoder_process(jpegEngine, &cfg, frame, length, (uint8_t*)rawBack,
                                         decodedBytes, &written) == ESP_OK;
     }
-    if (ok && !nativeBack) ok = nextFrame->drawJpg(jpeg, length);
-    if (nativeBack && prepareBands && !fftInk) {
+    if (!nativeBack) ok = nextFrame->drawJpg(frame, length);
+    if (nativeBack && job.prepare && !fftInk) {
       auto dst = (uint16_t*)nextFrame->getBuffer();
       memcpy(dst, rawBack, 640*264*sizeof(uint16_t));
       nativeBack = false;
     }
     // Pack the background in column order once per video frame. The FFT loop
     // can then restore each bar with one contiguous copy from PSRAM.
-    if (ok && prepareBands && !nativeBack) {
+    if (ok && job.prepare && !nativeBack) {
       auto src = (uint16_t*)nextFrame->getBuffer();
       for (int i = 0; i < 48; ++i) {
         int x = bandX(i) + 3;
@@ -153,6 +168,7 @@ void decodeVideo(void*) {
         }
       }
     }
+    xQueueSend(freeSlots, &job.slot, 0);
     decoded.store(ok ? 1 : -1);
   }
 }
@@ -487,6 +503,24 @@ void presentVideo(void*) {
   }
 }
 
+void queueStaged() {
+  if (!staged || !freeSlots || !decodeJobs) return;
+  uint8_t slot;
+  if (xQueueReceive(freeSlots, &slot, 0) != pdTRUE) return;
+  size_t length = stagedBytes;
+  bool ok = stagedBinary && length <= sizeof decodeJPEG[slot];
+  if (ok) memcpy(decodeJPEG[slot], jpeg, length);
+  if (!stagedBinary)
+    ok = !mbedtls_base64_decode(decodeJPEG[slot], sizeof decodeJPEG[slot], &length,
+                                (unsigned char*)encoded, stagedBytes);
+  VideoJob job = {slot, stagedEpoch, length, stagedPrepare};
+  ok = ok && xQueueSend(decodeJobs, &job, 0) == pdTRUE;
+  if (!ok) xQueueSend(freeSlots, &slot, 0);
+  staged = false;
+  busy = false;
+  videoLink.println("K");
+}
+
 void receiveFrame(uint32_t now) {
   if (line.length() && strchr("LSVM", line[0])) finishVideo();
   if (line[0] == 'B') {
@@ -512,11 +546,13 @@ void receiveFrame(uint32_t now) {
     } else receiving = false;
   } else if (line[0] == 'E') {
     if (receiving && line[1] == '0' + pane && used && (!binaryFrame || used <= sizeof jpeg)) {
-      submitted = epoch;
+      stagedEpoch = epoch;
+      stagedBytes = used;
+      stagedBinary = binaryFrame;
+      stagedPrepare = spectrumVideo();
+      staged = true;
       busy = true;
-      payload = used;
-      prepareBands = spectrumVideo();
-      xTaskNotifyGive(decoder);
+      queueStaged();
     } else if (!busy) videoLink.println("K");
     receiving = false;
   } else if ((line[0] == 'L' || line[0] == 'S') && line[1] == '0' + pane) {
@@ -603,6 +639,9 @@ void setup() {
   back.createSprite(640, 264);
   rawFree = xSemaphoreCreateBinary();
   if (rawFree) xSemaphoreGive(rawFree);
+  decodeJobs = xQueueCreate(2, sizeof(VideoJob));
+  freeSlots = xQueueCreate(2, sizeof(uint8_t));
+  for (uint8_t slot = 0; slot < 2; ++slot) xQueueSend(freeSlots, &slot, 0);
   xTaskCreatePinnedToCore(decodeVideo, "video", 16384, nullptr, 1, &decoder, 0);
   picture.setColorDepth(16);
   picture.createSprite(640, 264);
@@ -614,6 +653,7 @@ void setup() {
 void drawPane() {
   ++epoch;
   hasVideo = receiving = repaint = false;
+  staged = busy = false;
   lyric = statusText = "";
   frameCount = videoCount = 0;
   lastReport = millis();
@@ -688,6 +728,7 @@ void loop() {
       n = end+1;
     }
   }
+  queueStaged();
   // Bound video work to one strip per spectrum tick, even under sustained load.
   static uint32_t stripTick;
   if (spectrumVideo() && hasVideo && videoX < 640 && stripTick != lastFrame) {
@@ -700,10 +741,6 @@ void loop() {
   }
   int result = (spectrumVideo() && hasVideo && videoX < 640) ? 0 : decoded.exchange(0);
   if (result) {
-    // The compressed input is free once decoding ends; the next transfer can
-    // overlap presentation of the frame that is already decoded.
-    busy = false;
-    videoLink.println("K");
     if (result > 0 && submitted == epoch) {
       finishVideo();
       if (spectrumVideo() && (!hasVideo || nativeFront != nativeBack))
