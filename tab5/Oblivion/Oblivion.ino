@@ -337,9 +337,13 @@ int contentWidth, controlsX, baseline, graphHeight;
 int bandX(int i) { return margin + i * (contentWidth - 24) / 47; }
 
 uint16_t fadeHeartPixel(uint16_t base, float opacity) {
-  int r = ((base >> 11) & 31) * (1 - opacity) + 31 * opacity;
-  int g = ((base >> 5) & 63) * (1 - opacity) + 28 * opacity;
-  int b = (base & 31) * (1 - opacity) + 9 * opacity;
+  static constexpr uint16_t heartColor = lgfx::color565(255, 46, 92);
+  int r = ((base >> 11) & 31) * (1 - opacity) +
+          ((heartColor >> 11) & 31) * opacity;
+  int g = ((base >> 5) & 63) * (1 - opacity) +
+          ((heartColor >> 5) & 63) * opacity;
+  int b = (base & 31) * (1 - opacity) +
+          (heartColor & 31) * opacity;
   return (r << 11) | (g << 5) | b;
 }
 
