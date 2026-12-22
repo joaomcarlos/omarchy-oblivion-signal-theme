@@ -1,4 +1,5 @@
 #include <M5Unified.h>
+#include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
 
 auto &lcd = M5.Display;
 #include <mbedtls/base64.h>
@@ -38,6 +39,34 @@ ppa_client_handle_t scaler, blender;
 constexpr int stripWidth = 112;
 constexpr size_t stripBytes = stripWidth * 1280 * 2;
 uint16_t *stripVideo, *stripInk;
+constexpr size_t layerBytes = 528 * 1280 * 2;
+uint16_t *fftInk, *fftVideo;
+bool reversePanel, fftReady;
+
+// Both planes are in panel scan order. Each horizontal FFT band is 18
+// adjacent rows, so a single column template can be copied without rotation.
+uint16_t *inkRow(int x) {
+  return fftInk + 528*(reversePanel ? 1279-x : x);
+}
+int inkOffset(int y) { return reversePanel ? y-188 : 715-y; }
+
+bool blendSpectrum() {
+  ppa_blend_oper_config_t mix = {};
+  mix.in_bg.buffer = fftVideo;
+  mix.in_bg.pic_w = mix.in_bg.block_w = 528;
+  mix.in_bg.pic_h = mix.in_bg.block_h = 1280;
+  mix.in_bg.blend_cm = PPA_BLEND_COLOR_MODE_RGB565;
+  mix.in_fg = mix.in_bg;
+  mix.in_fg.buffer = fftInk;
+  mix.fg_ck_en = true;
+  mix.out.buffer = static_cast<lgfx::Panel_DSI*>(lcd.panel())->config_detail().buffer;
+  mix.out.buffer_size = 720*1280*2;
+  mix.out.pic_w = 720;
+  mix.out.pic_h = 1280;
+  mix.out.block_offset_x = reversePanel ? 188 : 4;
+  mix.out.blend_cm = PPA_BLEND_COLOR_MODE_RGB565;
+  return ppa_do_blend(blender, &mix) == ESP_OK;
+}
 constexpr size_t decodedBytes = 640 * 272 * 2;  // 4:2:0 MCU padding
 uint16_t *rawFront, *rawBack;
 bool nativeFront, nativeBack;
@@ -52,7 +81,6 @@ M5Canvas peakStrip(&lcd);
 constexpr int fftTitleY = 207, fftNumbersY = 680, peakWidth = 15 * 18;
 constexpr uint32_t grid = 0x172836u;
 int videoCount;
-#include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
 #include <esp_cache.h>
 #include <atomic>
 M5Canvas back(&lcd);
@@ -96,14 +124,14 @@ void decodeVideo(void*) {
                                         decodedBytes, &written) == ESP_OK;
     }
     if (ok && !nativeBack) ok = nextFrame->drawJpg(jpeg, length);
-    if (nativeBack && prepareBands) {
+    if (nativeBack && prepareBands && !fftInk) {
       auto dst = (uint16_t*)nextFrame->getBuffer();
       for (int i = 0; i < 640*264; ++i) dst[i] = __builtin_bswap16(rawBack[i]);
       nativeBack = false;
     }
     // Pack the background in column order once per video frame. The FFT loop
     // can then restore each bar with one contiguous copy from PSRAM.
-    if (ok && prepareBands) {
+    if (ok && prepareBands && !nativeBack) {
       auto src = (uint16_t*)nextFrame->getBuffer();
       for (int i = 0; i < 48; ++i) {
         int x = bandX(i) + 3;
@@ -143,6 +171,14 @@ void paintVideo() {
     op.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
     op.rotation_angle = rotation == 3 ? PPA_SRM_ROTATION_ANGLE_90 : PPA_SRM_ROTATION_ANGLE_270;
     op.scale_x = op.scale_y = 2;
+    if (pane == 1 && fftInk) {
+      op.out.buffer = fftVideo;
+      op.out.buffer_size = layerBytes;
+      op.out.pic_w = 528;
+      op.out.block_offset_x = 0;
+      fftReady = ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK;
+      return;
+    }
     if (ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK) firstY = op.in.block_h;
     if (firstY == 208 && blender && stripVideo && stripInk && sampleX >= 0) {
       // Compose the lower strip off-screen so no frame can erase the text.
@@ -450,6 +486,11 @@ void setup() {
   lcd.setRotation(3);
   if (lcd.width() < lcd.height())
     lcd.setRotation(2);
+  reversePanel = ((lcd.getRotation() + lcd.panel()->config().offset_rotation) & 3) == 3;
+  if (scaler && blender && rawFront && rawBack) {
+    fftVideo = (uint16_t*)heap_caps_aligned_alloc(128, layerBytes, MALLOC_CAP_SPIRAM);
+    if (fftVideo) fftInk = (uint16_t*)heap_caps_aligned_alloc(128, layerBytes, MALLOC_CAP_SPIRAM);
+  }
   contentWidth = lcd.width() - 2 * margin;
   controlsX = lcd.width() - margin - (2 * 137 + 124);
   baseline = lcd.height() - margin - 86;
@@ -496,6 +537,12 @@ void drawPane() {
   if (pane == 1) {
     cachedLyric = "";
     lyricMask.fillScreen(0);
+    if (fftInk) {
+      memset(fftInk, 0, layerBytes);
+      for (int x = 24; x < 1256; ++x)
+        for (int y = 260; y <= baseline; y += 50)
+          inkRow(x)[inkOffset(y)] = lgfx::color565(23, 40, 54);
+    }
   }
   drawFFTLabels();
 }
@@ -508,6 +555,12 @@ void fftLabel(int x, int y, const String &text, int size, uint32_t color, int wi
   lyricMask.setTextSize(size);
   lyricMask.setTextColor(color);
   lyricMask.drawString(text, x, row);
+  if (fftInk) {
+    auto mask = (uint16_t*)lyricMask.getBuffer();
+    for (int i = x; i < x+width; ++i)
+      for (int j = 0; j < size*8; ++j)
+        inkRow(i)[inkOffset(y+j)] = __builtin_bswap16(mask[(row+j)*1280+i]);
+  }
 }
 
 void drawFFTLabels() {
@@ -552,11 +605,19 @@ void loop() {
   if (result) {
     if (result > 0 && submitted == epoch) {
       finishVideo();
+      if (pane == 1 && (!hasVideo || nativeFront != nativeBack))
+        for (int &cap : oldCap) cap = -1;
       std::swap(front, nextFrame);
       std::swap(rawFront, rawBack);
       nativeFront = nativeBack;
       if (pane == 1) std::swap(bandsFront, bandsBack);
-      videoX = 0;
+      videoX = pane == 1 && nativeFront ? 640 : 0;
+      if (pane == 1 && nativeFront) {
+        if (presenter) {
+          presenting = true;
+          xTaskNotifyGive(presenter);
+        } else paintVideo();
+      }
       hasVideo = true;
       repaint = pane != 1;
       ++videoCount;
@@ -663,6 +724,29 @@ void loop() {
       continue;
     int x = bandX(i) + 3;
     bool accent = i == selected;
+    if (pane == 1 && hasVideo && nativeFront) {
+      uint16_t band[400] = {};
+      auto put = [&](int y, uint16_t c) { band[reversePanel ? y-260 : 659-y] = c; };
+      for (int y = 260; y <= baseline; y += 50) put(y, lgfx::color565(23, 40, 54));
+      uint16_t color = accent ? lgfx::color565(255,117,73) : lgfx::color565(183,217,237);
+      for (int pos = 0; pos < h; pos += 10)
+        for (int j = 1; j <= min(6, h-pos); ++j) put(baseline-pos-j, color);
+      int reflection = roundf(level[i]*50);
+      for (int pos = 0; pos < reflection; pos += 10) {
+        int rh = min(4, max(1, int(roundf((reflection-pos)*.4f))));
+        for (int j = 0; j < rh; ++j)
+          put(baseline+4+pos+j, accent ? lgfx::color565(137,62,42) : lgfx::color565(49,83,105));
+      }
+      if (cap > 0) {
+        put(baseline-cap, color);
+        put(baseline-cap+1, color);
+      }
+      for (int j = x; j < x+18; ++j)
+        memcpy(inkRow(j)+(reversePanel ? 72 : 56), band, sizeof band);
+      oldHeight[i] = h;
+      oldCap[i] = cap;
+      continue;
+    }
     if (pane == 1 && hasVideo) {
       auto dst = (uint16_t*)column.getBuffer();
       int top = graphHeight + 10 - max(max(h, cap), max(oldHeight[i], oldCap[i]));
@@ -706,7 +790,7 @@ void loop() {
     {
       int x = lcd.width() - margin - width;
       fftLabel(x, fftTitleY, buf, 3, hot, width);
-      if (hasVideo && peakStrip.getBuffer()) {
+      if (hasVideo && !nativeFront && peakStrip.getBuffer()) {
         auto src = (uint16_t*)front->getBuffer();
         auto dst = (uint16_t*)peakStrip.getBuffer();
         for (int y = 0; y < 24; ++y)
@@ -718,6 +802,10 @@ void loop() {
         peakStrip.pushSprite(x, fftTitleY);
       }
     }
+  }
+  if (pane == 1 && hasVideo && nativeFront) {
+    finishVideo();
+    if (fftReady) blendSpectrum();
   }
   frameCount++;
   if (!pane && now - lastReport >= 2000) {
