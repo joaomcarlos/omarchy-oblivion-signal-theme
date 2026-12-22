@@ -61,10 +61,13 @@ Run this on the Mac that will host the Tab5:
 
 ```sh
 git pull --ff-only
-brew install yt-dlp ffmpeg
+brew install yt-dlp ffmpeg jpeg-turbo
+jpeg_prefix=$(brew --prefix jpeg-turbo)
+cc -O3 -I"$jpeg_prefix/include" -c tab5/mac/jpeg_encoder.c -o /tmp/jpeg_encoder.o
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.2" \
-  -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio -framework ImageIO \
-  tab5/mac/OblivionTab5.swift -o /tmp/OblivionTab5
+  -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio \
+  -import-objc-header tab5/mac/jpeg_encoder.h -L"$jpeg_prefix/lib" -ljpeg \
+  tab5/mac/OblivionTab5.swift /tmp/jpeg_encoder.o -o /tmp/OblivionTab5
 /tmp/OblivionTab5 --selftest
 sh tab5/install-mac.sh
 ```

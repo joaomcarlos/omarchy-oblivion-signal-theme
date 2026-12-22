@@ -15,9 +15,12 @@ mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 
+jpeg_prefix=$(brew --prefix jpeg-turbo)
+cc -O3 -I"$jpeg_prefix/include" -c mac/jpeg_encoder.c -o "$tmpdir/jpeg_encoder.o"
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.2" \
-    -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio -framework ImageIO \
-    mac/OblivionTab5.swift -o "$tmpdir/OblivionTab5"
+    -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio \
+    -import-objc-header mac/jpeg_encoder.h -L"$jpeg_prefix/lib" -ljpeg \
+    mac/OblivionTab5.swift "$tmpdir/jpeg_encoder.o" -o "$tmpdir/OblivionTab5"
 
 identity=$(security find-identity -v -p codesigning | awk -F '"' '/Apple Development/ { print $2; exit }')
 if [ -z "$identity" ]; then

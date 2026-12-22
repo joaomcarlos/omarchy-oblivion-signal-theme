@@ -7,7 +7,6 @@ import AudioToolbox
 import CoreAudio
 import Darwin
 import Foundation
-import ImageIO
 
 let bandCount = 48
 let fftSize = 2048
@@ -811,29 +810,25 @@ final class MediaBridge {
                 }
             }
         }
-        guard input.count == width * height * 3,
-              let provider = CGDataProvider(data: input as CFData),
-              let image = CGImage(width: width, height: height,
-                                  bitsPerComponent: 8, bitsPerPixel: 24,
-                                  bytesPerRow: width * 3,
-                                  space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
-                                  provider: provider, decode: nil,
-                                  shouldInterpolate: false, intent: .defaultIntent) else {
-            return nil
-        }
-        let qualities = pane == 1 || pane == 5 ? [0.4, 0.25, 0.15] : [0.62, 0.44, 0.32, 0.2]
+        guard input.count == width * height * 3 else { return nil }
+        let qualities = pane == 1 || pane == 5 ? [40, 25, 15] : [62, 44, 32, 20]
         for (index, quality) in qualities.enumerated() {
-            let output = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(
-                output, "public.jpeg" as CFString, 1, nil) else { continue }
-            CGImageDestinationAddImage(destination, image, [
-                kCGImageDestinationLossyCompressionQuality: quality,
-            ] as CFDictionary)
-            guard CGImageDestinationFinalize(destination) else { continue }
-            let jpeg = output as Data
-            if jpeg.count <= (index == qualities.count - 1 ? 24576 : 10000) {
-                return jpeg
+            var output = Data(count: 24576)
+            let length = input.withUnsafeBytes { source in
+                output.withUnsafeMutableBytes { destination in
+                    guard let sourceAddress = source.baseAddress,
+                          let destinationAddress = destination.baseAddress else { return 0 }
+                    return Int(oblivion_encode_jpeg(
+                        sourceAddress.assumingMemoryBound(to: UInt8.self),
+                        Int32(width), Int32(height), Int32(quality),
+                        destinationAddress.assumingMemoryBound(to: UInt8.self),
+                        UInt(destination.count)))
+                }
+            }
+            guard length > 0 else { continue }
+            output.removeSubrange(length..<output.count)
+            if length <= (index == qualities.count - 1 ? 24576 : 10000) {
+                return output
             }
         }
         return nil
