@@ -5,7 +5,26 @@ auto &lcd = M5.Display;
 M5Canvas column(&lcd), picture(&lcd);
 int pane;
 char encoded[32768];
-uint8_t jpeg[24576];
+alignas(64) uint8_t jpeg[24576];
+#include <driver/jpeg_decode.h>
+#include <driver/ppa.h>
+#include <driver/usb_serial_jtag.h>
+
+// Read USB packets in bulk instead of queueing each byte in a separate ISR call.
+class VideoLink : public Print {
+ public:
+  using Print::write;
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *p, size_t n) override {
+    return usb_serial_jtag_write_bytes(p, n, pdMS_TO_TICKS(10));
+  }
+} linkUSB;
+
+jpeg_decoder_handle_t jpegEngine;
+ppa_client_handle_t scaler;
+constexpr size_t decodedBytes = 640 * 272 * 2;  // 4:2:0 MCU padding
+uint16_t *rawFront, *rawBack;
+bool nativeFront, nativeBack;
 size_t used;
 bool receiving, hasVideo, repaint;
 String lyric, statusText, cachedLyric;
@@ -37,8 +56,25 @@ void decodeVideo(void*) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
     size_t length = 0;
     bool ok = !mbedtls_base64_decode(jpeg, sizeof jpeg, &length,
-                                    (unsigned char*)encoded, payload) &&
-              nextFrame->drawJpg(jpeg, length);
+                                    (unsigned char*)encoded, payload);
+    nativeBack = false;
+    if (ok && jpegEngine && rawBack && rawFront) {
+      jpeg_decode_cfg_t cfg = {};
+      cfg.output_format = JPEG_DECODE_OUT_FORMAT_RGB565;
+      cfg.rgb_order = JPEG_DEC_RGB_ELEMENT_ORDER_RGB;
+      uint32_t written = 0;
+      jpeg_decode_picture_info_t info = {};
+      nativeBack = jpeg_decoder_get_info(jpeg, length, &info) == ESP_OK &&
+                   info.width == 640 && info.height == 264 &&
+                   jpeg_decoder_process(jpegEngine, &cfg, jpeg, length, (uint8_t*)rawBack,
+                                        decodedBytes, &written) == ESP_OK;
+    }
+    if (ok && !nativeBack) ok = nextFrame->drawJpg(jpeg, length);
+    if (nativeBack && prepareBands) {
+      auto dst = (uint16_t*)nextFrame->getBuffer();
+      for (int i = 0; i < 640*264; ++i) dst[i] = __builtin_bswap16(rawBack[i]);
+      nativeBack = false;
+    }
     // Pack the background in column order once per video frame. The FFT loop
     // can then restore each bar with one contiguous copy from PSRAM.
     if (ok && prepareBands) {
@@ -63,6 +99,30 @@ void paintVideo() {
   auto fb = (uint16_t*)panel->config_detail().buffer;
   auto cfg = panel->config();
   int rotation = (lcd.getRotation() + cfg.offset_rotation) & 3;
+  // Rotate and scale straight into the portrait framebuffer. Leave the lyric
+  // strip for the native-resolution glyph compositor below.
+  int firstY = 0;
+  if (nativeFront && scaler && fb && cfg.panel_width == 720 && cfg.panel_height == 1280 && (rotation & 1)) {
+    ppa_srm_oper_config_t op = {};
+    op.in.buffer = rawFront;
+    op.in.pic_w = op.in.block_w = 640;
+    op.in.pic_h = 272;
+    op.in.block_h = pane == 4 && lyric.length() ? 208 : 264;
+    op.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    op.out.buffer = fb;
+    op.out.buffer_size = 720*1280*2;
+    op.out.pic_w = 720;
+    op.out.pic_h = 1280;
+    op.out.block_offset_x = rotation == 3 ? 188 : 532 - 2*op.in.block_h;
+    op.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    op.rotation_angle = rotation == 3 ? PPA_SRM_ROTATION_ANGLE_90 : PPA_SRM_ROTATION_ANGLE_270;
+    op.scale_x = op.scale_y = 2;
+    if (ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK) firstY = op.in.block_h;
+  }
+  if (nativeFront && firstY < 264) {
+    auto dst = (uint16_t*)front->getBuffer();
+    for (int i = firstY*640; i < 640*264; ++i) dst[i] = __builtin_bswap16(rawFront[i]);
+  }
   if (!fb || cfg.panel_width != 720 || cfg.panel_height != 1280 || !(rotation & 1)) {
     front->pushRotateZoom(640, 452, 0, 2.f, 2.f);
     videoX = 640;
@@ -73,9 +133,9 @@ void paintVideo() {
   auto labels = pane == 1 ? (uint16_t*)lyricMask.getBuffer() : nullptr;
   uint16_t tile[16][32];
   int begin = videoX;
-  int end = pane == 1 ? min(640, begin + 80) : 640;
+  int end = pane == 1 ? min(640, begin + 320) : 640;
   for (int x = begin; x < end; x += 16) {
-    for (int y = 0; y < 264; y += 16) {
+    for (int y = firstY; y < 264; y += 16) {
       int rows = min(16, 264-y);
       for (int j = 0; j < rows; ++j) {
         auto row = src + (y+j)*640 + x;
@@ -127,17 +187,17 @@ void paintVideo() {
     }
   }
   int firstRow = rotation == 3 ? 1280-2*end : 2*begin;
-  esp_cache_msync(fb + firstRow*720, (end-begin)*2880, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
+  if (firstY < 264) esp_cache_msync(fb + firstRow*720, (end-begin)*2880, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
   videoX = end;
   if (videoCount == 1 && pane != 1) {
     int matches = 0;
     for (int i = 0; i < 16; ++i) {
       int x = 170 + 17*i, y = 41 + 11*i;
-      matches += lcd.readPixel(x*2, 188+y*2) == front->readPixel(x, y);
+      matches += lcd.readPixel(x*2, 188+y*2) == (nativeFront ? rawFront[y*640+x] : front->readPixel(x, y));
     }
-    Serial.printf("RATE pixels=%d/16\n", matches);
+    linkUSB.printf("RATE pixels=%d/16 hw=%d rows=%d\n", matches, nativeFront, firstY);
     if (mask && sampleX >= 0)
-      Serial.printf("RATE lyric=%04x expected=%04x\n", lcd.readPixel(sampleX, lyricTop+sampleY),
+      linkUSB.printf("RATE lyric=%04x expected=%04x\n", lcd.readPixel(sampleX, lyricTop+sampleY),
                     lyricMask.readPixel(sampleX, sampleY));
   }
 }
@@ -256,7 +316,7 @@ void receiveFrame(uint32_t now) {
       payload = used;
       prepareBands = pane == 1;
       xTaskNotifyGive(decoder);
-    } else if (!busy) Serial.println("K");
+    } else if (!busy) linkUSB.println("K");
     receiving = false;
   } else if ((line[0] == 'L' || line[0] == 'S') && line[1] == '0' + pane) {
     if (line[0] == 'L') lyric = line.substring(2);
@@ -286,8 +346,17 @@ void receiveFrame(uint32_t now) {
 
 void setup() {
   M5.begin();
-  Serial.setRxBufferSize(32768);
-  Serial.begin(115200);
+  Serial.end();
+  usb_serial_jtag_driver_config_t usb = {1024, 32768};
+  ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
+  jpeg_decode_engine_cfg_t engine = {};
+  engine.timeout_ms = 80;
+  jpeg_new_decoder_engine(&engine, &jpegEngine);
+  ppa_client_config_t client = {};
+  client.oper_type = PPA_OPERATION_SRM;
+  ppa_register_client(&client, &scaler);
+  rawFront = (uint16_t*)heap_caps_aligned_alloc(64, decodedBytes, MALLOC_CAP_SPIRAM);
+  rawBack = (uint16_t*)heap_caps_aligned_alloc(64, decodedBytes, MALLOC_CAP_SPIRAM);
   lcd.setRotation(3);
   if (lcd.width() < lcd.height())
     lcd.setRotation(2);
@@ -327,7 +396,7 @@ void drawPane() {
   lastReport = millis();
   graphHeight = baseline - (pane == 3 ? 310 : 260);
   lcd.fillRect(0, 184, lcd.width(), lcd.height()-184, bg);
-  Serial.printf("V%d\n", pane);
+  linkUSB.printf("V%d\n", pane);
   if (pane == 2 || pane == 4) {
     label(440, 425, "Loading...", 3, muted, 400);
     return;
@@ -365,15 +434,17 @@ void drawFFTLabels() {
 void loop() {
   uint32_t now = millis();
   static uint8_t input[2048];
-  int count = min<int>(Serial.available(), sizeof input);
-  if (count > 0) count = Serial.read(input, count);
-  for (int n = 0; n < count; ++n) {
-    char ch = input[n];
-    if (ch == '\n') {
+  int count = usb_serial_jtag_read_bytes(input, sizeof input, 0);
+  for (int n = 0; n < count;) {
+    auto eol = (uint8_t*)memchr(input+n, '\n', count-n);
+    int end = eol ? eol-input : count;
+    if (end > n && line.length()+end-n <= 1600)
+      line.concat((char*)input+n, end-n);
+    if (eol) {
       receiveFrame(now);
       line = "";
-    } else if (line.length() < 1600)
-      line += ch;
+    }
+    n = end+1;
   }
   // Bound video work to one strip per spectrum tick, even under sustained load.
   static uint32_t stripTick;
@@ -389,6 +460,8 @@ void loop() {
   if (result) {
     if (result > 0 && submitted == epoch) {
       std::swap(front, nextFrame);
+      std::swap(rawFront, rawBack);
+      nativeFront = nativeBack;
       if (pane == 1) std::swap(bandsFront, bandsBack);
       videoX = 0;
       hasVideo = true;
@@ -396,10 +469,17 @@ void loop() {
       ++videoCount;
     }
     busy = false;
-    Serial.println("K");
+    linkUSB.println("K");
+  }
+  if (repaint && hasVideo && pane != 1) {
+    if (pane == 4) cacheLyric();
+    videoX = 0;
+    paintVideo();
+    repaint = false;
+    now = millis();
   }
   if (now - lastFrame < 16) {
-    delay(1);
+    if (count <= 0) delay(1);
     return;
   }
   float dt = min<uint32_t>(100, now - lastFrame) / 1000.f;
@@ -409,7 +489,7 @@ void loop() {
   if (t.wasPressed()) {
     int x = t.x - controlsX;
     if (t.y >= 42 && t.y < 154 && x >= 0 && x < 398 && x % 137 < 124) {
-      if (connected) Serial.println("PTN"[x / 137]);
+      if (connected) linkUSB.println("PTN"[x / 137]);
     } else {
       pane = (pane + 1) % 5;
       drawPane();
@@ -454,9 +534,9 @@ void loop() {
         int hits = 0;
         for (int y = baseline - graphHeight; y <= baseline; y += 50)
           hits += lcd.readPixel(24, y) == lgfx::color565(23, 40, 54);
-        Serial.printf("RATE grid=%d/%d\n", hits, graphHeight / 50 + 1);
+        linkUSB.printf("RATE grid=%d/%d\n", hits, graphHeight / 50 + 1);
       }
-      Serial.printf("V%d\nRATE pane=%d fft=%.1f video=%.1f audio=%d\n", pane, pane+1,
+      linkUSB.printf("V%d\nRATE pane=%d fft=%.1f video=%.1f audio=%d\n", pane, pane+1,
                     frameCount * rate, videoCount * rate, now - lastAudio < 350);
       frameCount = videoCount = 0;
       lastReport = now;
@@ -539,7 +619,7 @@ void loop() {
   }
   frameCount++;
   if (!pane && now - lastReport >= 2000) {
-    Serial.printf(
+    linkUSB.printf(
         "FPS %.1f audio=%d spotify=%d peak=%d size=%dx%d bg565=%04x\n",
         1000.f * frameCount / (now - lastReport), now - lastAudio < 350,
         connected, selected + 1, lcd.width(), lcd.height(),
