@@ -26,8 +26,9 @@ and RestartSec=3. Only one host feed may own the port.
 
 ## macOS host
 
-macOS 14.2 or newer with the Xcode command line tools (`swiftc`). Build and
-install the native host and its LaunchAgent:
+macOS 14.2 or newer with the Xcode command line tools (`swiftc`) and an Apple
+Development signing identity. The stable signature keeps the system-audio
+permission across rebuilds. Build and install the native host and its LaunchAgent:
 
 ```sh
 sh tab5/install-mac.sh

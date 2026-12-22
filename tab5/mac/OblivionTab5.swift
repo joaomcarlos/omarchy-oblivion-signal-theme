@@ -43,23 +43,24 @@ final class SampleBuffer {
     private var writeIndex = 0
     private let lock = NSLock()
 
-    func append(_ list: UnsafeMutableAudioBufferListPointer) {
+    func append(_ list: UnsafeMutableAudioBufferListPointer, start: Int) {
         lock.lock()
         defer { lock.unlock() }
         let total = samples.count
-        if list.count >= 2 && list[0].mNumberChannels == 1 && list[1].mNumberChannels == 1 {
-            guard let left = list[0].mData?.assumingMemoryBound(to: Float.self),
-                  let right = list[1].mData?.assumingMemoryBound(to: Float.self) else { return }
-            let frames = min(Int(list[0].mDataByteSize) / 4, Int(list[1].mDataByteSize) / 4, total)
+        guard start < list.count else { return }
+        if list.count - start >= 2 && list[start].mNumberChannels == 1 && list[start + 1].mNumberChannels == 1 {
+            guard let left = list[start].mData?.assumingMemoryBound(to: Float.self),
+                  let right = list[start + 1].mData?.assumingMemoryBound(to: Float.self) else { return }
+            let frames = min(Int(list[start].mDataByteSize) / 4, Int(list[start + 1].mDataByteSize) / 4, total)
             for i in 0..<frames {
                 samples[(writeIndex + i) % total] = (left[i] + right[i]) * 0.5
             }
             writeIndex = (writeIndex + frames) % total
             return
         }
-        guard list.count >= 1, let data = list[0].mData else { return }
-        let channels = max(1, Int(list[0].mNumberChannels))
-        let frames = min(Int(list[0].mDataByteSize) / (4 * channels), total)
+        guard let data = list[start].mData else { return }
+        let channels = max(1, Int(list[start].mNumberChannels))
+        let frames = min(Int(list[start].mDataByteSize) / (4 * channels), total)
         let pointer = data.assumingMemoryBound(to: Float.self)
         if channels == 1 {
             for i in 0..<frames {
@@ -181,6 +182,35 @@ enum CaptureError: Error, CustomStringConvertible {
     }
 }
 
+func audioProcessObjects() -> [AudioObjectID] {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyProcessObjectList,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(
+        AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return [] }
+    var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+    guard AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &ids) == noErr else { return [] }
+    return ids
+}
+
+func ownAudioProcessObject() -> AudioObjectID? {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioHardwarePropertyTranslatePIDToProcessObject,
+        mScope: kAudioObjectPropertyScopeGlobal,
+        mElement: kAudioObjectPropertyElementMain)
+    var input = getpid()
+    var output = AudioObjectID(kAudioObjectUnknown)
+    var size = UInt32(MemoryLayout<AudioObjectID>.size)
+    let status = AudioObjectGetPropertyData(
+        AudioObjectID(kAudioObjectSystemObject), &address,
+        UInt32(MemoryLayout<pid_t>.size), &input,
+        &size, &output)
+    return status == noErr && output != kAudioObjectUnknown ? output : nil
+}
+
 func defaultOutputDevice() -> AudioObjectID? {
     var device = AudioObjectID(kAudioObjectUnknown)
     var size = UInt32(MemoryLayout<AudioObjectID>.size)
@@ -216,6 +246,20 @@ func deviceSampleRate(_ device: AudioObjectID) -> Double? {
     return status == noErr && rate > 0 ? rate : nil
 }
 
+func inputBufferCount(_ device: AudioObjectID) -> Int {
+    var address = AudioObjectPropertyAddress(
+        mSelector: kAudioDevicePropertyStreamConfiguration,
+        mScope: kAudioObjectPropertyScopeInput,
+        mElement: kAudioObjectPropertyElementMain)
+    var size: UInt32 = 0
+    guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr, size > 0 else { return 0 }
+    let raw = UnsafeMutableRawPointer.allocate(
+        byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+    defer { raw.deallocate() }
+    guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return 0 }
+    return UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self)).count
+}
+
 final class Capture {
     let buffer: SampleBuffer
     var tapID = AudioObjectID(kAudioObjectUnknown)
@@ -224,6 +268,7 @@ final class Capture {
     var listener: AudioObjectPropertyListenerBlock?
     var sampleRate: Double = 48000
     var active = false
+    var tappedProcesses = Set<AudioObjectID>()
     private let lock = NSLock()
     private var restartRequested = false
 
@@ -235,7 +280,11 @@ final class Capture {
         guard let output = defaultOutputDevice(), let outputUID = deviceUID(output) else {
             throw CaptureError.message("no default audio output device")
         }
-        let tapDescription = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+        // Global taps stay silent with some third-party audio drivers.
+        let own = ownAudioProcessObject()
+        let targets = audioProcessObjects().filter { $0 != own }
+        let tapDescription = CATapDescription(stereoMixdownOfProcesses: targets)
+        tappedProcesses = Set(targets)
         tapDescription.uuid = UUID()
         tapDescription.name = "Oblivion Tab5"
         tapDescription.isPrivate = true
@@ -273,13 +322,12 @@ final class Capture {
         sampleRate = deviceSampleRate(aggregate) ?? 48000
 
         let buffer = self.buffer
+        let tapStart = inputBufferCount(output)
         status = AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateID, nil) {
             _, inputData, _, _, _ in
             let list = UnsafeMutableAudioBufferListPointer(
                 UnsafeMutablePointer(mutating: inputData))
-            if list.count > 0 {
-                buffer.append(list)
-            }
+            buffer.append(list, start: tapStart)
         }
         guard status == noErr, ioProcID != nil else {
             stop()
@@ -302,6 +350,11 @@ final class Capture {
         AudioObjectAddPropertyListenerBlock(
             AudioObjectID(kAudioObjectSystemObject), &address, DispatchQueue.global(), listener)
         self.listener = listener
+    }
+
+    func hasUntappedProcesses() -> Bool {
+        let own = ownAudioProcessObject()
+        return audioProcessObjects().contains { $0 != own && !tappedProcesses.contains($0) }
     }
 
     func requestRestart() {
@@ -738,6 +791,12 @@ final class MediaBridge {
         return frame
     }
 
+    func generationID() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation
+    }
+
     private func current(_ token: Int) -> Bool {
         lock.lock()
         defer { lock.unlock() }
@@ -995,10 +1054,14 @@ var audioStart = 0.0
 var silenceChecked = true
 var lastMeta = 0.0
 var nextFrame = 0.0
+var nextProcessScan = 0.0
 let frameInterval = 1.0 / frameRate
 var pane = 0
 var mediaReady = true
 var lastMedia: (String, String)?
+var pendingVideo = Data()
+var mediaGeneration = -1
+var videoSent = 0.0
 
 log("Oblivion Tab5 host waiting for Tab5 USB port")
 
@@ -1015,26 +1078,31 @@ while true {
         }
         if serial.openPort() {
             if !noSpotify { spotify.start() }
-            if !noAudio {
-                do {
-                    let started = Capture(buffer: buffer)
-                    try started.start()
-                    capture = started
-                    analyzer = Analyzer(sampleRate: started.sampleRate)
-                    audioStart = nowSeconds()
-                    silenceChecked = false
-                    log("audio capture started at \(Int(started.sampleRate)) Hz")
-                } catch {
-                    let message = (error as? CaptureError)?.description ?? "\(error)"
-                    logError(message)
-                    serial.closePort()
-                    usleep(2_000_000)
-                }
-            }
+            pendingVideo.removeAll()
+            mediaReady = true
+            lastMedia = nil
             nextFrame = nowSeconds()
             lastMeta = 0
         } else {
             usleep(500_000)
+            continue
+        }
+    }
+
+    if serial.fd >= 0 && capture == nil && !noAudio {
+        do {
+            let started = Capture(buffer: buffer)
+            try started.start()
+            capture = started
+            analyzer = Analyzer(sampleRate: started.sampleRate)
+            audioStart = nowSeconds()
+            silenceChecked = false
+            log("audio capture started at \(Int(started.sampleRate)) Hz")
+        } catch {
+            let message = (error as? CaptureError)?.description ?? "\(error)"
+            logError(message)
+            serial.closePort()
+            usleep(2_000_000)
             continue
         }
     }
@@ -1046,6 +1114,7 @@ while true {
             pane = requested
             lastMedia = nil
             mediaReady = true
+            pendingVideo.removeAll()
             media.update(snapshot: spotify.latestSnapshot(), pane: pane)
         } else if message == "K" {
             mediaReady = true
@@ -1058,8 +1127,17 @@ while true {
         }
     }
 
+    let nowFrame = nowSeconds()
+    if let activeCapture = capture, nowFrame >= nextProcessScan {
+        nextProcessScan = nowFrame + 2
+        if activeCapture.hasUntappedProcesses() {
+            log("new audio process; restarting capture")
+            activeCapture.requestRestart()
+        }
+    }
+
     if let activeCapture = capture, activeCapture.takeRestartRequest() {
-        log("audio output changed; restarting capture")
+        log("restarting audio capture")
         activeCapture.stop()
         capture = nil
         analyzer = nil
@@ -1067,7 +1145,6 @@ while true {
         continue
     }
 
-    let nowFrame = nowSeconds()
     if nowFrame >= nextFrame {
         nextFrame += frameInterval
         if nextFrame < nowFrame { nextFrame = nowFrame + frameInterval }
@@ -1107,27 +1184,41 @@ while true {
             }
         }
     }
-    if !noMedia, mediaReady, serial.fd >= 0, let jpeg = media.takeFrame() {
-        serial.write("B\(pane)J\n")
-        mediaReady = false
-        var offset = 0
-        while offset < jpeg.count {
-            let count = min(768, jpeg.count - offset)
-            var packet = Data([0x4a])
-            for byte in jpeg[offset..<(offset + count)] {
-                if byte == 0x0a || byte == 0x0b {
-                    packet.append(0x0b)
-                    packet.append(byte ^ 0x20)
-                } else {
-                    packet.append(byte)
-                }
-            }
-            packet.append(0x0a)
-            if !serial.write(packet) { break }
-            offset += count
-        }
-        serial.write("E\(pane)\n")
+    let generation = media.generationID()
+    if generation != mediaGeneration {
+        mediaGeneration = generation
+        pendingVideo.removeAll()
     }
 
-    usleep(5_000)
+    if !noMedia, pendingVideo.isEmpty, serial.fd >= 0,
+       (mediaReady || nowFrame - videoSent > 1), let jpeg = media.takeFrame() {
+        if serial.write("B\(pane)J\n") {
+            mediaReady = false
+            pendingVideo = jpeg
+        }
+    }
+    // Send one chunk per loop so FFT, touch and text never queue behind a JPEG.
+    if !pendingVideo.isEmpty {
+        let count = min(768, pendingVideo.count)
+        let chunk = pendingVideo.prefix(count)
+        pendingVideo.removeFirst(count)
+        var packet = Data([0x4a])
+        for byte in chunk {
+            if byte == 0x0a || byte == 0x0b {
+                packet.append(0x0b)
+                packet.append(byte ^ 0x20)
+            } else {
+                packet.append(byte)
+            }
+        }
+        packet.append(0x0a)
+        if !serial.write(packet) {
+            pendingVideo.removeAll()
+        } else if pendingVideo.isEmpty {
+            serial.write("E\(pane)\n")
+            videoSent = nowSeconds()
+        }
+    }
+
+    usleep(pendingVideo.isEmpty ? 5_000 : 2_000)
 }

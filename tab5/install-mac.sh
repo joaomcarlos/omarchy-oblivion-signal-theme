@@ -19,6 +19,12 @@ swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.2" \
     -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio \
     mac/OblivionTab5.swift -o "$tmpdir/OblivionTab5"
 
+identity=$(security find-identity -v -p codesigning | awk -F '"' '/Apple Development/ { print $2; exit }')
+if [ -z "$identity" ]; then
+    echo "error: no Apple Development signing identity found; create one in Xcode > Settings > Accounts" >&2
+    exit 1
+fi
+
 mkdir -p "$app/Contents/MacOS"
 install -m 755 "$tmpdir/OblivionTab5" "$app/Contents/MacOS/OblivionTab5"
 cat > "$app/Contents/Info.plist" <<'PLIST'
@@ -41,6 +47,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 </plist>
 PLIST
 
+codesign --force --timestamp=none --sign "$identity" "$app"
+
 cat > "$agent" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -59,6 +67,10 @@ cat > "$agent" <<PLIST
 PLIST
 
 launchctl bootout "gui/$(id -u)/$label" >/dev/null 2>&1 || true
+for _ in 1 2 3 4 5; do
+    launchctl print "gui/$(id -u)/$label" >/dev/null 2>&1 || break
+    sleep 1
+done
 launchctl bootstrap "gui/$(id -u)" "$agent"
 launchctl kickstart -k "gui/$(id -u)/$label"
 echo "Installed $app and started $label"
