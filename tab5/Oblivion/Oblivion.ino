@@ -8,6 +8,30 @@ char encoded[32768];
 alignas(64) uint8_t jpeg[24576];
 #include <driver/jpeg_decode.h>
 #include <driver/ppa.h>
+#include <driver/usb_serial_jtag.h>
+
+// Own the USB peripheral from startup. Serial.end() drives both data pins low.
+class VideoLink : public Print {
+  bool bulk = false;
+ public:
+  void begin() {
+    usb_serial_jtag_driver_config_t cfg = {1024, 32768};
+    bulk = usb_serial_jtag_is_driver_installed() || usb_serial_jtag_driver_install(&cfg) == ESP_OK;
+    if (!bulk) {
+      Serial.setRxBufferSize(32768);
+      Serial.begin(115200);
+    }
+  }
+  int read(uint8_t *p, size_t n) {
+    if (bulk) return usb_serial_jtag_read_bytes(p, n, 0);
+    return Serial.read(p, min(n, (size_t)Serial.available()));
+  }
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t *p, size_t n) override {
+    if (!bulk) return Serial.write(p, n);
+    return max(0, usb_serial_jtag_write_bytes(p, n, pdMS_TO_TICKS(10)));
+  }
+} videoLink;
 
 jpeg_decoder_handle_t jpegEngine;
 ppa_client_handle_t scaler;
@@ -122,7 +146,7 @@ void paintVideo() {
   auto labels = pane == 1 ? (uint16_t*)lyricMask.getBuffer() : nullptr;
   uint16_t tile[16][32];
   int begin = videoX;
-  int end = pane == 1 ? min(640, begin + 320) : 640;
+  int end = pane == 1 ? min(640, begin + 160) : 640;
   for (int x = begin; x < end; x += 16) {
     for (int y = firstY; y < 264; y += 16) {
       int rows = min(16, 264-y);
@@ -184,9 +208,9 @@ void paintVideo() {
       int x = 170 + 17*i, y = 41 + 11*i;
       matches += lcd.readPixel(x*2, 188+y*2) == (nativeFront ? rawFront[y*640+x] : front->readPixel(x, y));
     }
-    Serial.printf("RATE pixels=%d/16 hw=%d rows=%d\n", matches, nativeFront, firstY);
+    videoLink.printf("RATE pixels=%d/16 hw=%d rows=%d\n", matches, nativeFront, firstY);
     if (mask && sampleX >= 0)
-      Serial.printf("RATE lyric=%04x expected=%04x\n", lcd.readPixel(sampleX, lyricTop+sampleY),
+      videoLink.printf("RATE lyric=%04x expected=%04x\n", lcd.readPixel(sampleX, lyricTop+sampleY),
                     lyricMask.readPixel(sampleX, sampleY));
   }
 }
@@ -317,7 +341,7 @@ void receiveFrame(uint32_t now) {
       payload = used;
       prepareBands = pane == 1;
       xTaskNotifyGive(decoder);
-    } else if (!busy) Serial.println("K");
+    } else if (!busy) videoLink.println("K");
     receiving = false;
   } else if ((line[0] == 'L' || line[0] == 'S') && line[1] == '0' + pane) {
     if (line[0] == 'L') lyric = line.substring(2);
@@ -346,9 +370,10 @@ void receiveFrame(uint32_t now) {
 }
 
 void setup() {
-  M5.begin();
-  Serial.setRxBufferSize(32768);
-  Serial.begin(115200);
+  videoLink.begin();
+  auto config = M5.config();
+  config.serial_baudrate = 0;
+  M5.begin(config);
   jpeg_decode_engine_cfg_t engine = {};
   engine.timeout_ms = 80;
   jpeg_new_decoder_engine(&engine, &jpegEngine);
@@ -399,7 +424,7 @@ void drawPane() {
   lastReport = millis();
   graphHeight = baseline - (pane == 3 ? 310 : 260);
   lcd.fillRect(0, 184, lcd.width(), lcd.height()-184, bg);
-  Serial.printf("V%d\n", pane);
+  videoLink.printf("V%d\n", pane);
   if (pane == 2 || pane == 4) {
     label(440, 425, "Loading...", 3, muted, 400);
     return;
@@ -437,8 +462,7 @@ void drawFFTLabels() {
 void loop() {
   uint32_t now = millis();
   static uint8_t input[2048];
-  int count = min<int>(Serial.available(), sizeof input);
-  if (count > 0) count = Serial.read(input, count);
+  int count = videoLink.read(input, sizeof input);
   for (int n = 0; n < count;) {
     auto eol = (uint8_t*)memchr(input+n, '\n', count-n);
     int end = eol ? eol-input : count;
@@ -473,7 +497,7 @@ void loop() {
       ++videoCount;
     }
     busy = false;
-    Serial.println("K");
+    videoLink.println("K");
   }
   if (repaint && hasVideo && pane != 1) {
     if (pane == 4) cacheLyric();
@@ -493,7 +517,7 @@ void loop() {
   if (t.wasPressed()) {
     int x = t.x - controlsX;
     if (t.y >= 42 && t.y < 154 && x >= 0 && x < 398 && x % 137 < 124) {
-      if (connected) Serial.println("PTN"[x / 137]);
+      if (connected) videoLink.println("PTN"[x / 137]);
     } else {
       pane = (pane + 1) % 5;
       drawPane();
@@ -538,9 +562,9 @@ void loop() {
         int hits = 0;
         for (int y = baseline - graphHeight; y <= baseline; y += 50)
           hits += lcd.readPixel(24, y) == lgfx::color565(23, 40, 54);
-        Serial.printf("RATE grid=%d/%d\n", hits, graphHeight / 50 + 1);
+        videoLink.printf("RATE grid=%d/%d\n", hits, graphHeight / 50 + 1);
       }
-      Serial.printf("V%d\nRATE pane=%d fft=%.1f video=%.1f audio=%d\n", pane, pane+1,
+      videoLink.printf("V%d\nRATE pane=%d fft=%.1f video=%.1f audio=%d\n", pane, pane+1,
                     frameCount * rate, videoCount * rate, now - lastAudio < 350);
       frameCount = videoCount = 0;
       lastReport = now;
@@ -623,7 +647,7 @@ void loop() {
   }
   frameCount++;
   if (!pane && now - lastReport >= 2000) {
-    Serial.printf(
+    videoLink.printf(
         "FPS %.1f audio=%d spotify=%d peak=%d size=%dx%d bg565=%04x\n",
         1000.f * frameCount / (now - lastReport), now - lastAudio < 350,
         connected, selected + 1, lcd.width(), lcd.height(),
