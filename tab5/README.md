@@ -54,6 +54,42 @@ Logs go to `~/Library/Logs/oblivion-tab5.log` and
 Spotify or media, run `~/Applications/OblivionTab5.app/Contents/MacOS/OblivionTab5
 --no-audio --no-spotify --no-media --port "$PORT"`; `--selftest` checks the FFT math.
 
+### macOS handoff checklist
+
+Run this on the Mac that will host the Tab5:
+
+```sh
+git pull --ff-only
+brew install yt-dlp ffmpeg
+swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.2" \
+  -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio \
+  tab5/mac/OblivionTab5.swift -o /tmp/OblivionTab5
+/tmp/OblivionTab5 --selftest
+sh tab5/install-mac.sh
+```
+
+Connect the Tab5 and allow **System Audio Recording** and **Spotify automation**.
+Open an FFT+Video pane, then verify in
+`~/Library/Logs/oblivion-tab5.log` that the process connects, reports audio,
+receives pane changes, finds video, and continues sending frames. Confirm that:
+
+1. Timed lyrics update and Unicode punctuation/accents render without mojibake.
+2. Video and FFT appear together without darkening the video.
+3. Tapping either edge changes the video source.
+4. Playback controls and the FFT continue working while video/lyrics run.
+
+Use these diagnostics:
+
+```sh
+tail -f ~/Library/Logs/oblivion-tab5.log
+tail -f ~/Library/Logs/oblivion-tab5.err.log
+launchctl kickstart -k "gui/$(id -u)/com.joaocarlos.oblivion-tab5"
+```
+
+If the build fails, fix the Swift/macOS API error before changing protocol
+behavior. If media fails at runtime, verify `yt-dlp`, `ffmpeg`, and `/usr/bin/curl`
+are callable by the LaunchAgent; use `--no-media` to isolate the FFT/Spotify path.
+
 USB lines use F plus 48 two-digit hex levels, M for Spotify metadata, S/L for
 status and lyrics, and escaped B/J/E packets for JPEG video frames. A bare M
 clears the track. Touch sends P, T or N for previous, play/pause or next.
