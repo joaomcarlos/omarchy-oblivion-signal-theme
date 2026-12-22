@@ -34,7 +34,10 @@ class VideoLink : public Print {
 } videoLink;
 
 jpeg_decoder_handle_t jpegEngine;
-ppa_client_handle_t scaler;
+ppa_client_handle_t scaler, blender;
+constexpr int stripWidth = 112;
+constexpr size_t stripBytes = stripWidth * 1280 * 2;
+uint16_t *stripVideo, *stripInk;
 constexpr size_t decodedBytes = 640 * 272 * 2;  // 4:2:0 MCU padding
 uint16_t *rawFront, *rawBack;
 bool nativeFront, nativeBack;
@@ -131,6 +134,32 @@ void paintVideo() {
     op.rotation_angle = rotation == 3 ? PPA_SRM_ROTATION_ANGLE_90 : PPA_SRM_ROTATION_ANGLE_270;
     op.scale_x = op.scale_y = 2;
     if (ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK) firstY = op.in.block_h;
+    if (firstY == 208 && blender && stripVideo && stripInk && sampleX >= 0) {
+      // Compose the lower strip off-screen so no frame can erase the text.
+      op.in.block_offset_y = firstY;
+      op.in.block_h = stripWidth / 2;
+      op.out.buffer = stripVideo;
+      op.out.buffer_size = stripBytes;
+      op.out.pic_w = stripWidth;
+      op.out.block_offset_x = 0;
+      if (ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK) {
+        ppa_blend_oper_config_t mix = {};
+        mix.in_bg.buffer = stripVideo;
+        mix.in_bg.pic_w = mix.in_bg.block_w = stripWidth;
+        mix.in_bg.pic_h = mix.in_bg.block_h = 1280;
+        mix.in_bg.blend_cm = PPA_BLEND_COLOR_MODE_RGB565;
+        mix.in_fg = mix.in_bg;
+        mix.in_fg.buffer = stripInk;
+        mix.fg_ck_en = true;  // zero is transparent in the cached glyph mask
+        mix.out.buffer = fb;
+        mix.out.buffer_size = 720*1280*2;
+        mix.out.pic_w = 720;
+        mix.out.pic_h = 1280;
+        mix.out.block_offset_x = rotation == 3 ? lyricTop : 720-lyricTop-stripWidth;
+        mix.out.blend_cm = PPA_BLEND_COLOR_MODE_RGB565;
+        if (ppa_do_blend(blender, &mix) == ESP_OK) firstY = 264;
+      }
+    }
   }
   if (nativeFront && firstY < 264) {
     auto dst = (uint16_t*)front->getBuffer();
@@ -303,6 +332,16 @@ void cacheLyric() {
   caption(lyricMask, lyric, 630 - lyricTop, ice);
   sampleX = -1;
   auto pixels = (uint16_t*)lyricMask.getBuffer();
+  if (stripInk) {
+    auto cfg = lcd.panel()->config();
+    bool reverse = ((lcd.getRotation() + cfg.offset_rotation) & 3) == 3;
+    memset(stripInk, 0, stripBytes);
+    for (int x = 0; x < 1280; ++x) {
+      auto row = stripInk + (reverse ? 1279-x : x)*stripWidth;
+      for (int y = 0; y < lyricHeight; ++y)
+        row[reverse ? y : stripWidth-1-y] = __builtin_bswap16(pixels[y*1280+x]);
+    }
+  }
   for (int i = 0; i < 1280*lyricHeight; ++i) {
     if (__builtin_bswap16(pixels[i]) == lgfx::color565(0xb7, 0xd9, 0xed)) {
       sampleX = i % 1280;
@@ -380,6 +419,10 @@ void setup() {
   ppa_client_config_t client = {};
   client.oper_type = PPA_OPERATION_SRM;
   ppa_register_client(&client, &scaler);
+  client.oper_type = PPA_OPERATION_BLEND;
+  ppa_register_client(&client, &blender);
+  stripVideo = (uint16_t*)heap_caps_aligned_alloc(128, stripBytes, MALLOC_CAP_SPIRAM);
+  stripInk = (uint16_t*)heap_caps_aligned_alloc(128, stripBytes, MALLOC_CAP_SPIRAM);
   jpeg_decode_memory_alloc_cfg_t output = {};
   output.buffer_direction = JPEG_DEC_ALLOC_OUTPUT_BUFFER;
   size_t allocated;
