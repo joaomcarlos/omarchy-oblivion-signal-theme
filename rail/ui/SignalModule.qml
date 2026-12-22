@@ -57,8 +57,10 @@ RailModule {
     graph.requestPaint()
   }
 
+  property bool spectrumWanted: true
+
   property Process spectrum: Process {
-    running: root.visible
+    running: root.visible && root.spectrumWanted
     command: ["cava", "-p", Qt.resolvedUrl("../cava.conf").toString().replace("file://", "")]
     stdout: SplitParser {
       onRead: function(line) {
@@ -73,7 +75,18 @@ RailModule {
         root.frame(values, true)
       }
     }
-    onExited: root.live = false
+    // cava exits when PipeWire restarts or was not ready yet at session start;
+    // QML never respawns an exited Process on its own, so retry it here.
+    onExited: {
+      root.live = false
+      root.spectrumWanted = false
+      root.spectrumRestart.start()
+    }
+  }
+
+  property Timer spectrumRestart: Timer {
+    interval: 2000
+    onTriggered: root.spectrumWanted = true
   }
 
   // With no cava, keep the CPU-biased walk explicitly marked as simulated.

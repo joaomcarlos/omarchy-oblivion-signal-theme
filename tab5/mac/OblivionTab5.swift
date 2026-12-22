@@ -495,6 +495,7 @@ final class SpotifyClient {
     private var snapshot: Snapshot?
     private var started = false
     private var lastError: String?
+    private var refreshInFlight = false
 
     private let metadataScript = """
     tell application "Spotify"
@@ -550,7 +551,14 @@ final class SpotifyClient {
     }
 
     private func scheduleRefresh() {
-        refresh()
+        queue.async {
+            guard !self.refreshInFlight else { return }
+            self.refreshInFlight = true
+            DispatchQueue.global(qos: .utility).async {
+                self.refresh()
+                self.queue.async { self.refreshInFlight = false }
+            }
+        }
         queue.asyncAfter(deadline: .now() + 0.5) { self.scheduleRefresh() }
     }
 
@@ -571,25 +579,14 @@ final class SpotifyClient {
 
     private func refresh() {
         guard spotifyRunning() else {
-            setPacket("M")
-            lock.lock()
-            snapshot = nil
-            lock.unlock()
+            // Preserve the last track through temporary Spotify relaunches.
             return
         }
         guard let result = runScript(metadataScript) else {
-            setPacket("M")
-            lock.lock()
-            snapshot = nil
-            lock.unlock()
             return
         }
         let parts = result.split(separator: "\t", omittingEmptySubsequences: false)
         guard parts.count == 6 else {
-            setPacket("M")
-            lock.lock()
-            snapshot = nil
-            lock.unlock()
             return
         }
         let playing = parts[0].trimmingCharacters(in: .whitespacesAndNewlines) == "1" ? "1" : "0"
