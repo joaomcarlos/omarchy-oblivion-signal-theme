@@ -49,7 +49,8 @@ def stream(fd, cava, player):
     previous = None
     generation = -1
     while True:
-        for key, _ in sel.select(.001 if pending else .025):
+        timeout = .002 if ready and pane in (1, 2, 4) else .025
+        for key, _ in sel.select(0 if pending else timeout):
             if key.fd == fd:
                 data = os.read(fd, 1024)
                 if not data:
@@ -64,6 +65,7 @@ def stream(fd, cava, player):
                             if media is None:
                                 from media import Media
                                 media = Media()
+                                media.binary = True
                             pane = requested
                             previous = None
                             pending = b''
@@ -123,12 +125,13 @@ def stream(fd, cava, player):
         if not pending and (ready or time.monotonic() - sent > 1):
             pending = media.render(pane)
             if pending:
-                os.write(fd, b'B%d\n' % pane)
+                os.write(fd, b'B%dJ\n' % pane)
                 ready = False
         # Yield between chunks so spectrum, touch and text never queue behind a JPEG.
         if pending:
-            chunk, pending = pending[:1536], pending[1536:]
-            os.write(fd, b'D' + chunk + b'\n')
+            chunk, pending = pending[:768], pending[768:]
+            escaped = chunk.replace(b'\x0b', b'\x0b+').replace(b'\n', b'\x0b*')
+            os.write(fd, b'J' + escaped + b'\n')
             if not pending:
                 os.write(fd, b'E%d\n' % pane)
                 sent = time.monotonic()

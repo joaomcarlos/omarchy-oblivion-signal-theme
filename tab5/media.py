@@ -17,7 +17,7 @@ sys.path.append(str(Path.home() / '.local/lib/oblivion-tab5'))
 from PIL import Image, ImageChops, ImageOps, ImageStat
 
 SIZE = (640, 264)
-FPS = 20
+FPS = 60
 
 
 @lru_cache(maxsize=16)
@@ -210,11 +210,13 @@ class Media:
                         return
                     self.decoder = proc
                     index = 0
+                    last_raw = None
                     motion = MotionCheck()
                     while generation == self.generation:
                         when = start + index / FPS
-                        if when > self.position():
-                            time.sleep(.015)
+                        wait = when - self.position()
+                        if wait > 0:
+                            time.sleep(min(wait, .015))
                             continue
                         raw = proc.stdout.read(SIZE[0] * SIZE[1] * 3)
                         if len(raw) != SIZE[0] * SIZE[1] * 3:
@@ -225,8 +227,10 @@ class Media:
                             if motion.frozen(frame, when):
                                 print('Static video, trying next source', flush=True)
                                 break
-                            if generation == self.generation:
+                            # Preserve native 24/25/30 fps cadence on the 60 Hz clock.
+                            if generation == self.generation and raw != last_raw:
                                 self.frame = frame
+                                last_raw = raw
                 finally:
                     proc.kill()
         except OSError as error:
@@ -241,9 +245,16 @@ class Media:
             image = image.point(lambda c: int(c * .36))
             mirror = ImageOps.flip(image.crop((0, 162, 640, 213)))
             image.paste(mirror.point(lambda c: c // 2), (0, 213))
-        for quality in ((48, 30, 15) if pane == 1 else (76, 58, 38, 20)):
+        binary = getattr(self, 'binary', False)
+        qualities = (40, 25, 15) if pane == 1 else (68, 48, 32, 20)
+        for quality in qualities:
             buf = io.BytesIO()
             image.save(buf, 'JPEG', quality=quality)
+            if binary:
+                data = buf.getvalue()
+                if len(data) <= (10000 if quality != qualities[-1] else 24576):
+                    return data
+                continue
             data = base64.b64encode(buf.getvalue())
             if len(data) < 32768:
                 return data
