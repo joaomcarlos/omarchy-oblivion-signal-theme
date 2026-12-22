@@ -313,7 +313,7 @@ int frameCount, selected = -1, oldHeight[48], oldCap[48];
 String line, metadata;
 bool playing, connected;
 constexpr int heartBoxWidth = 560, heartBoxHeight = 440;
-constexpr uint32_t doubleTapMs = 350, heartDurationMs = 800;
+constexpr uint32_t doubleTapMs = 650, heartDurationMs = 800;
 M5Canvas heartBackground(&lcd), heartOverlay(&lcd);
 uint32_t lastCenterTap, heartStarted, lastHeartPaint;
 bool heartPainted;
@@ -752,6 +752,7 @@ void loop() {
     } else if (connected && t.x >= 128 && t.x < lcd.width() - 128) {
       if (lastCenterTap && now - lastCenterTap <= doubleTapMs) {
         videoLink.println("HEART");
+        videoLink.println("RATE heart=sent");
         lastCenterTap = 0;
       } else lastCenterTap = now;
     }

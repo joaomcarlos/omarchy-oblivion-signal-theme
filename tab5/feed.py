@@ -53,7 +53,9 @@ def stream(fd, cava, player):
     while True:
         if like and like.poll() is not None:
             reply = like.communicate()[0].strip()
-            os.write(fd, b'H' + (reply if reply in (b'+', b'-') else b'?') + b'\n')
+            reply = reply if reply in (b'+', b'-') else b'?'
+            print('Double-tap like result', reply.decode(), flush=True)
+            os.write(fd, b'H' + reply + b'\n')
             like = None
         timeout = .002 if ready and pane in (1, 2, 4, 5) else .025
         for key, _ in sel.select(0 if pending else timeout):
@@ -87,6 +89,7 @@ def stream(fd, cava, player):
                         media.switch_source(1 if msg == b'SRC+' else -1)
                         refresh = 0
                     elif msg == b'HEART' and displayed_track and like is None:
+                        print('Double-tap like requested', flush=True)
                         # Keep the video loop responsive while the desktop confirms the change.
                         like = subprocess.Popen([sys.executable, Path(__file__).with_name('spotify_like.py'),
                                                  displayed_track], stdout=subprocess.PIPE)

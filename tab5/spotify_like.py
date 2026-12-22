@@ -1,4 +1,5 @@
 """Toggle the current Spotify desktop track from the Tab5 Linux bridge."""
+import ctypes
 import json
 import os
 import subprocess
@@ -43,13 +44,44 @@ def current(track):
     return f'"mpris:trackid" s "{track}"' in result
 
 
+def send_save_shortcut(window):
+    x11 = ctypes.CDLL('libX11.so.6')
+    xtst = ctypes.CDLL('libXtst.so.6')
+    x11.XOpenDisplay.restype = ctypes.c_void_p
+    x11.XStringToKeysym.argtypes = [ctypes.c_char_p]
+    x11.XStringToKeysym.restype = ctypes.c_ulong
+    x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
+    x11.XKeysymToKeycode.restype = ctypes.c_uint
+    x11.XFlush.argtypes = [ctypes.c_void_p]
+    x11.XCloseDisplay.argtypes = [ctypes.c_void_p]
+    x11.XSetInputFocus.argtypes = [
+        ctypes.c_void_p, ctypes.c_ulong, ctypes.c_int, ctypes.c_ulong]
+    xtst.XTestFakeKeyEvent.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint, ctypes.c_int, ctypes.c_ulong]
+    display = x11.XOpenDisplay(None)
+    if not display:
+        raise RuntimeError('X11 display not available')
+    try:
+        x11.XSetInputFocus(display, window.get_xid(), 2, 0)
+        keys = [
+            x11.XKeysymToKeycode(display, x11.XStringToKeysym(key))
+            for key in (b'Alt_L', b'Shift_L', b'b')
+        ]
+        for key in keys:
+            xtst.XTestFakeKeyEvent(display, key, True, 0)
+        for key in reversed(keys):
+            xtst.XTestFakeKeyEvent(display, key, False, 0)
+        x11.XFlush(display)
+    finally:
+        x11.XCloseDisplay(display)
+
+
 def toggle(track):
-    window, address = spotify_window()
+    window, _ = spotify_window()
     before = saved(window)
     if not track.startswith('/com/spotify/track/') or not current(track):
         return '?'
-    action = 'hl.dsp.send_shortcut({mods="ALT SHIFT",key="B",window="address:' + address + '"})'
-    subprocess.run(['hyprctl', 'dispatch', action], check=True, stdout=subprocess.DEVNULL, timeout=1)
+    send_save_shortcut(window)
     for _ in range(20):
         time.sleep(.1)
         if saved(window) != before:
