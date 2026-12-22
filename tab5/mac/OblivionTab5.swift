@@ -764,7 +764,7 @@ final class MediaBridge {
         spotify.latestSnapshot()
     }
 
-    func takeText() -> (status: String, caption: String) {
+    func takeText() -> (status: String, caption: String, clearVideo: Bool) {
         lock.lock()
         defer { lock.unlock() }
         let elapsed = playing ? ProcessInfo.processInfo.systemUptime - positionStamp : 0
@@ -780,7 +780,7 @@ final class MediaBridge {
         } else if !Self.videoPanes.contains(pane) && caption.isEmpty {
             status = lyricStatus
         }
-        return (status, caption)
+        return (status, caption, Self.videoPanes.contains(pane) && frame == nil)
     }
 
     func takeFrame() -> Data? {
@@ -1058,7 +1058,7 @@ var nextProcessScan = 0.0
 let frameInterval = 1.0 / frameRate
 var pane = 0
 var mediaReady = true
-var lastMedia: (String, String)?
+var lastMedia: (String, String, Bool)?
 var pendingVideo = Data()
 var mediaGeneration = -1
 var videoSent = 0.0
@@ -1174,10 +1174,11 @@ while true {
             let snapshot = spotify.latestSnapshot()
             media.update(snapshot: snapshot, pane: pane)
             let text = media.takeText()
-            if lastMedia?.0 != text.status || lastMedia?.1 != text.caption {
-                lastMedia = (text.status, text.caption)
-                let cleanStatus = text.status.split(whereSeparator: \.isWhitespace)
+            if lastMedia?.0 != text.status || lastMedia?.1 != text.caption || lastMedia?.2 != text.clearVideo {
+                lastMedia = (text.status, text.caption, text.clearVideo)
+                var cleanStatus = text.status.split(whereSeparator: \.isWhitespace)
                     .joined(separator: " ")
+                if text.clearVideo && cleanStatus.isEmpty { cleanStatus = " " }
                 let cleanCaption = text.caption.split(whereSeparator: \.isWhitespace)
                     .joined(separator: " ")
                 serial.write("S\(pane)\(cleanStatus)\n")
