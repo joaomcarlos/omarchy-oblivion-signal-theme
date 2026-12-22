@@ -4,7 +4,12 @@
 auto &lcd = M5.Display;
 #include <mbedtls/base64.h>
 M5Canvas column(&lcd), picture(&lcd);
+// Preserve the original serial IDs while exposing independent layer switches.
+enum Layer { Spectrum = 1, Lyrics = 2, Video = 4 };
+constexpr int layers[] = {Spectrum, Spectrum|Video, Video, Spectrum|Lyrics,
+                          Video|Lyrics, Spectrum|Lyrics|Video, Lyrics, 0};
 int pane;
+bool spectrumVideo() { return pane == 1 || pane == 5; }
 char encoded[32768];
 alignas(64) uint8_t jpeg[24576];
 #include <driver/jpeg_decode.h>
@@ -178,7 +183,7 @@ void paintVideo() {
     op.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
     op.rotation_angle = rotation == 3 ? PPA_SRM_ROTATION_ANGLE_90 : PPA_SRM_ROTATION_ANGLE_270;
     op.scale_x = op.scale_y = 2;
-    if (pane == 1 && fftInk) {
+    if (spectrumVideo() && fftInk) {
       op.out.buffer = fftVideo;
       op.out.buffer_size = layerBytes;
       op.out.pic_w = 528;
@@ -226,10 +231,10 @@ void paintVideo() {
   }
   auto src = (uint16_t*)front->getBuffer();
   auto mask = pane == 4 && lyric.length() ? (uint16_t*)lyricMask.getBuffer() : nullptr;
-  auto labels = pane == 1 ? (uint16_t*)lyricMask.getBuffer() : nullptr;
+  auto labels = spectrumVideo() ? (uint16_t*)lyricMask.getBuffer() : nullptr;
   uint16_t tile[16][32];
   int begin = videoX;
-  int end = pane == 1 ? min(640, begin + 160) : 640;
+  int end = spectrumVideo() ? min(640, begin + 160) : 640;
   for (int x = begin; x < end; x += 16) {
     for (int y = firstY; y < 264; y += 16) {
       int rows = min(16, 264-y);
@@ -249,8 +254,8 @@ void paintVideo() {
           auto out = dst + half*720;
           int sy = 188 + 2*y - lyricTop;
           int sx = screenX ^ half;
-          if (labels && (y == 0 || y == 16 || y == 240)) {
-            int base = y == 240 ? 64 : y*2;
+          if (labels && (y == 0 || y == 16 || y == 240 || (pane == 5 && (y == 32 || y == 48)))) {
+            int base = y == 240 ? lyricHeight : y*2;
             uint16_t composed[32];
             for (int j = 0; j < 32; ++j) {
               int row = base + (rotation == 3 ? j : 31-j);
@@ -267,7 +272,7 @@ void paintVideo() {
               composed[j] = ink ? __builtin_bswap16(ink) : tile[i][j];
             }
             memcpy(out, composed, rows*4);
-          } else if (pane != 1 || y < 32 || y >= 240 || !spectrumPixel[sx]) {
+          } else if (!spectrumVideo() || y < 32 || y >= 240 || !spectrumPixel[sx]) {
             memcpy(out, tile[i], rows*4);
           }
           else if (y == 224) {
@@ -281,7 +286,7 @@ void paintVideo() {
   int firstRow = rotation == 3 ? 1280-2*end : 2*begin;
   if (firstY < 264) esp_cache_msync(fb + firstRow*720, (end-begin)*2880, ESP_CACHE_MSYNC_FLAG_DIR_C2M);
   videoX = end;
-  if (videoCount == 1 && pane != 1) {
+  if (videoCount == 1 && !spectrumVideo()) {
     int matches = 0;
     for (int i = 0; i < 16; ++i) {
       int x = 170 + 17*i, y = 41 + 11*i;
@@ -343,6 +348,24 @@ void button(int i, bool pressed = false) {
   }
 }
 
+constexpr int toggleWidth = 136, toggleTop = 20, togglePitch = 50;
+int toggleX() { return controlsX - toggleWidth - 13; }
+
+void drawToggles() {
+  const char *names[] = {"FFT", "Lyrics", "Video"};
+  lcd.setTextSize(2);
+  for (int i = 0; i < 3; ++i) {
+    int x = toggleX(), y = toggleTop + togglePitch*i;
+    bool on = layers[pane] & (1 << i);
+    uint32_t fill = on ? 0x19354au : 0x101b26u;
+    lcd.fillRect(x, y, toggleWidth, 44, fill);
+    lcd.drawRect(x, y, toggleWidth, 44, on ? ice : 0x345268u);
+    lcd.fillRect(x+10, y+17, 10, 10, on ? hot : 0x345268u);
+    lcd.setTextColor(on ? ice : muted, fill);
+    lcd.drawString(names[i], x+31, y+14);
+  }
+}
+
 void track(String data) {
   if (data == metadata)
     return;
@@ -351,18 +374,19 @@ void track(String data) {
   playing = data.startsWith("1");
   int split = data.indexOf('\t', 2);
   String title = connected ? data.substring(2, split) : "Waiting for Spotify";
+  int textWidth = toggleX() - 2*margin;
   label(24, 24,
         playing     ? "SPOTIFY   /   PLAYING"
         : connected ? "SPOTIFY   /   PAUSED"
                     : "SPOTIFY   /   OFFLINE",
-        2, muted, 715);
-  lcd.fillRect(24, 65, 715, 48, bg);
+        2, muted, textWidth);
+  lcd.fillRect(24, 65, textWidth, 48, bg);
   label(24, 65, title,
-        title.length() <= 23   ? 5
-        : title.length() <= 39 ? 3
+        title.length() <= 22   ? 5
+        : title.length() <= 36 ? 3
                                : 2,
-        ice, 715);
-  label(24, 121, connected ? data.substring(split + 1) : "", 3, muted, 715);
+        ice, textWidth);
+  label(24, 121, connected ? data.substring(split + 1) : "", 3, muted, textWidth);
   for (int i = 0; i < 3; i++)
     button(i);
 }
@@ -419,8 +443,8 @@ void presentVideo(void*) {
 void receiveFrame(uint32_t now) {
   if (line.length() && strchr("LSVM", line[0])) finishVideo();
   if (line[0] == 'B') {
-    receiving = !busy && pane && line[1] == '0' + pane &&
-                (pane != 1 || (bandsFront && bandsBack));
+    receiving = !busy && (layers[pane] & Video) && line[1] == '0' + pane &&
+                (!spectrumVideo() || (bandsFront && bandsBack));
     if (receiving) binaryFrame = line[2] == 'J';
     used = 0;
   } else if (line[0] == 'J' && receiving && binaryFrame) {
@@ -444,7 +468,7 @@ void receiveFrame(uint32_t now) {
       submitted = epoch;
       busy = true;
       payload = used;
-      prepareBands = pane == 1;
+      prepareBands = spectrumVideo();
       xTaskNotifyGive(decoder);
     } else if (!busy) videoLink.println("K");
     receiving = false;
@@ -459,7 +483,7 @@ void receiveFrame(uint32_t now) {
     }
     repaint = true;
   } else
-  if (line.length() == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '4') {
+  if (line.length() == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '7') {
     pane = line[1] - '0';
     drawPane();
   } else if (line.startsWith("M")) {
@@ -520,7 +544,7 @@ void setup() {
   peakStrip.setColorDepth(16);
   peakStrip.createSprite(peakWidth, 24);
   lyricMask.setColorDepth(16);
-  lyricMask.createSprite(1280, lyricHeight);
+  lyricMask.createSprite(1280, lyricHeight + 32);
   lyricMask.setTextWrap(false);
   back.setColorDepth(16);
   back.createSprite(640, 264);
@@ -538,14 +562,18 @@ void drawPane() {
   lyric = statusText = "";
   frameCount = videoCount = 0;
   lastReport = millis();
-  graphHeight = baseline - (pane == 3 ? 310 : 260);
+  drawToggles();
+  graphHeight = baseline - ((layers[pane] & Lyrics) ? 310 : 260);
+  for (int &height : oldHeight) height = 0;
+  fftReady = newBackground = false;
   lcd.fillRect(0, 184, lcd.width(), lcd.height()-184, bg);
   videoLink.printf("V%d\n", pane);
+  if (pane == 6 || pane == 7) return;
   if (pane == 2 || pane == 4) {
     label(440, 425, "Loading...", 3, muted, 400);
     return;
   }
-  if (pane == 1) {
+  if (spectrumVideo()) {
     cachedLyric = "";
     lyricMask.fillScreen(0);
     if (fftInk) memset(fftInk, 0, layerBytes);
@@ -555,8 +583,8 @@ void drawPane() {
 
 void fftLabel(int x, int y, const String &text, int size, uint32_t color, int width) {
   if (!hasVideo) label(x, y, text, size, color, width);
-  if (pane != 1) return;
-  int row = y < 252 ? y-188 : y-668+64;
+  if (!spectrumVideo()) return;
+  int row = y < 252 ? y-188 : y-668+lyricHeight;
   lyricMask.fillRect(x, row, width, size*8, 0);
   lyricMask.setTextSize(size);
   lyricMask.setTextColor(color);
@@ -572,7 +600,7 @@ void fftLabel(int x, int y, const String &text, int size, uint32_t color, int wi
 void drawFFTLabels() {
   lcd.drawFastHLine(24, 183, contentWidth, grid);
   fftLabel(24, fftTitleY, "FFT  /  48 BANDS", 3, ice, 480);
-  if (pane != 1)
+  if (!spectrumVideo())
     for (int y = baseline - graphHeight; y <= baseline; y += 50)
       lcd.drawFastHLine(24, y, contentWidth, grid);
   for (int i = 0; i < 48; i++) {
@@ -606,7 +634,7 @@ void loop() {
   }
   // Bound video work to one strip per spectrum tick, even under sustained load.
   static uint32_t stripTick;
-  if (pane == 1 && hasVideo && videoX < 640 && stripTick != lastFrame) {
+  if (spectrumVideo() && hasVideo && videoX < 640 && stripTick != lastFrame) {
     stripTick = lastFrame;
     int left = videoX * 2;
     paintVideo();
@@ -614,18 +642,18 @@ void loop() {
       if (bandX(i)+21 > left && bandX(i)+3 < 2*videoX) oldHeight[i] = graphHeight + 8;
     now = millis();
   }
-  int result = (pane == 1 && hasVideo && videoX < 640) ? 0 : decoded.exchange(0);
+  int result = (spectrumVideo() && hasVideo && videoX < 640) ? 0 : decoded.exchange(0);
   if (result) {
     if (result > 0 && submitted == epoch) {
       finishVideo();
-      if (pane == 1 && (!hasVideo || nativeFront != nativeBack))
+      if (spectrumVideo() && (!hasVideo || nativeFront != nativeBack))
         for (int &cap : oldCap) cap = -1;
       std::swap(front, nextFrame);
       std::swap(rawFront, rawBack);
       nativeFront = nativeBack;
-      if (pane == 1) std::swap(bandsFront, bandsBack);
-      videoX = pane == 1 && nativeFront ? 640 : 0;
-      newBackground = pane == 1 && nativeFront;
+      if (spectrumVideo()) std::swap(bandsFront, bandsBack);
+      videoX = spectrumVideo() && nativeFront ? 640 : 0;
+      newBackground = spectrumVideo() && nativeFront;
       if (newBackground) {
         if (presenter) {
           presenting = true;
@@ -633,13 +661,13 @@ void loop() {
         } else paintVideo();
       }
       hasVideo = true;
-      repaint = pane != 1;
+      if (!spectrumVideo()) repaint = true;
       if (!newBackground) ++videoCount;
     }
     busy = false;
     videoLink.println("K");
   }
-  if (repaint && hasVideo && pane != 1) {
+  if (repaint && hasVideo && !spectrumVideo()) {
     finishVideo();
     if (pane == 4) cacheLyric();
     videoX = 0;
@@ -663,12 +691,13 @@ void loop() {
     int x = t.x - controlsX;
     if (t.y >= 42 && t.y < 154 && x >= 0 && x < 398 && x % 137 < 124) {
       if (connected) videoLink.println("PTN"[x / 137]);
-    } else if ((pane == 1 || pane == 2 || pane == 4) &&
-               (t.x < 128 || t.x >= lcd.width() - 128)) {
-      videoLink.println(t.x < 128 ? "SRC-" : "SRC+");
-    } else {
-      pane = (pane + 1) % 5;
+    } else if (t.x >= toggleX() && t.x < toggleX() + toggleWidth &&
+               t.y >= toggleTop && t.y < toggleTop + 3*togglePitch) {
+      int mask = layers[pane] ^ (1 << ((t.y - toggleTop) / togglePitch));
+      for (int i = 0; i < 8; ++i) if (layers[i] == mask) pane = i;
       drawPane();
+    } else if ((layers[pane] & Video) && (t.x < 128 || t.x >= lcd.width() - 128)) {
+      videoLink.println(t.x < 128 ? "SRC-" : "SRC+");
     }
   }
   if (now - lastMeta > 3000) {
@@ -676,7 +705,24 @@ void loop() {
     track("");
   }
   if (pane) {
-    if (repaint && pane == 3) {
+    if (repaint && pane == 5) {
+      finishVideo();
+      // Cache the caption between the FFT header and the first spectrum row.
+      lyricMask.fillRect(0, 48, 1280, 72, 0);
+      caption(lyricMask, lyric, lyricY - lyricTop, ice);
+      if (fftInk) {
+        auto pixels = (uint16_t*)lyricMask.getBuffer();
+        for (int x = 0; x < 1280; ++x)
+          for (int y = 48; y < 120; ++y)
+            inkRow(x)[inkOffset(lyricTop+y)] = __builtin_bswap16(pixels[y*1280+x]);
+      }
+      if (hasVideo) {
+        repaint = false;
+        if (!nativeFront) videoX = 0;
+        lastLabel = now - 250;
+      }
+    }
+    if (repaint && (pane == 3 || pane == 6)) {
       repaint = false;
       const int top = fftTitleY + 32;
       const int height = baseline - graphHeight - top;
@@ -693,9 +739,9 @@ void loop() {
       }
       else {
         lcd.fillRect(0, 184, 1280, 536, bg);
-        if (pane == 1) drawFFTLabels();
+        if (spectrumVideo()) drawFFTLabels();
       }
-      if (pane == 1 && statusText.length()) {
+      if (spectrumVideo() && statusText.length()) {
         lcd.setTextSize(1);
         float scale = min(2.f, 620.f / max(1, (int)lcd.textWidth(statusText)));
         lcd.setTextSize(scale);
@@ -710,7 +756,7 @@ void loop() {
       finishVideo();
       now = millis();
       float rate = 1000.f / (now - lastReport);
-      if (pane == 3 || (pane == 1 && hasVideo)) {
+      if (pane == 3 || (spectrumVideo() && hasVideo)) {
         int hits = 0;
         for (int y = baseline - graphHeight; y <= baseline; y += 50)
           hits += lcd.readPixel(24, y) == lgfx::color565(23, 40, 54);
@@ -721,7 +767,7 @@ void loop() {
       frameCount = videoCount = 0;
       lastReport = now;
     }
-    if (pane == 2 || pane == 4) return;
+    if (!(layers[pane] & Spectrum)) return;
   }
   float rise = 1 - expf(-dt / .032f), fall = 1 - expf(-dt / .115f);
   int strongest = 0, dirtyHeight = 0;
@@ -742,7 +788,7 @@ void loop() {
       continue;
     int x = bandX(i) + 3;
     bool accent = i == selected;
-    if (pane == 1 && hasVideo && nativeFront) {
+    if (spectrumVideo() && hasVideo && nativeFront) {
       uint16_t band[400] = {};
       auto put = [&](int y, uint16_t c) { band[reversePanel ? y-260 : 659-y] = c; };
       uint16_t color = accent ? lgfx::color565(255,117,73) : lgfx::color565(183,217,237);
@@ -760,23 +806,24 @@ void loop() {
       }
       int extent = oldCap[i] < 0 ? graphHeight : max(max(h, cap), max(oldHeight[i], oldCap[i]));
       dirtyHeight = max(dirtyHeight, extent);
-      int start = reversePanel ? graphHeight-extent : 0;
+      int start = reversePanel ? 350-extent : 0;
       for (int j = x; j < x+18; ++j)
         memcpy(inkRow(j)+(reversePanel ? 72 : 56)+start, band+start, (extent+50)*2);
       oldHeight[i] = h;
       oldCap[i] = cap;
       continue;
     }
-    if (pane == 1 && hasVideo) {
+    if (spectrumVideo() && hasVideo) {
       auto dst = (uint16_t*)column.getBuffer();
       int top = graphHeight + 10 - max(max(h, cap), max(oldHeight[i], oldCap[i]));
       int offset = top * 18;
-      memcpy(dst + offset, bandsFront + i*bandPixels + offset,
-             (bandPixels-offset)*sizeof(uint16_t));
+      int sourceOffset = offset + (350-graphHeight)*18;
+      memcpy(dst + offset, bandsFront + i*bandPixels + sourceOffset,
+             (bandPixels-sourceOffset)*sizeof(uint16_t));
     } else {
       column.fillScreen(bg);
     }
-    if (pane != 1)
+    if (!spectrumVideo())
       for (int y = 10; y <= graphHeight + 10; y += 50)
         column.drawFastHLine(0, y, 18, grid);
     for (int pos = 0; pos < h; pos += 10)
@@ -825,7 +872,7 @@ void loop() {
       }
     }
   }
-  if (pane == 1 && hasVideo && nativeFront) {
+  if (spectrumVideo() && hasVideo && nativeFront) {
     finishVideo();
     // A held background only needs the rows touched by the current spectrum.
     bool full = newBackground || refreshPeak;

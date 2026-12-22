@@ -118,9 +118,13 @@ class PaneTest(unittest.TestCase):
         media.clock = (10, 0, False)
         self.assertEqual(media.caption(4), 'Next line')
         self.assertEqual(media.caption(2), '')
-        self.assertEqual(media.render(3), b'')
+        self.assertEqual(media.caption(5), 'Next line')
+        self.assertEqual(media.caption(6), 'Next line')
+        self.assertEqual(media.caption(7), '')
+        for pane in (0, 3, 6, 7):
+            self.assertEqual(media.render(pane), b'')
         frames = {}
-        for pane in (1, 2, 4):
+        for pane in (1, 2, 4, 5):
             media.frame = media.frame.copy()
             packet = media.render(pane)
             self.assertLess(len(packet), 32768)
@@ -128,5 +132,6 @@ class PaneTest(unittest.TestCase):
             self.assertEqual(decoded.size, (640, 264))
             frames[pane] = decoded.tobytes()
             self.assertEqual(media.render(pane), b'')
+        self.assertEqual(frames[1], frames[5])
         self.assertEqual(frames[2], frames[4])
         self.assertNotEqual(frames[1], frames[2])

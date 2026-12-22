@@ -49,7 +49,7 @@ def stream(fd, cava, player):
     previous = None
     generation = -1
     while True:
-        timeout = .002 if ready and pane in (1, 2, 4) else .025
+        timeout = .002 if ready and pane in (1, 2, 4, 5) else .025
         for key, _ in sel.select(0 if pending else timeout):
             if key.fd == fd:
                 data = os.read(fd, 1024)
@@ -59,7 +59,7 @@ def stream(fd, cava, player):
                 while b"\n" in incoming:
                     msg, incoming = incoming.split(b"\n", 1)
                     msg = msg.strip()
-                    if msg in (b'V0', b'V1', b'V2', b'V3', b'V4') or msg.startswith(b'FPS '):
+                    if msg in (b'V0', b'V1', b'V2', b'V3', b'V4', b'V5', b'V6', b'V7') or msg.startswith(b'FPS '):
                         requested = 0 if msg.startswith(b'FPS ') else int(msg[1:])
                         if requested != pane:
                             if media is None:
@@ -77,7 +77,7 @@ def stream(fd, cava, player):
                         print(msg.decode(errors='replace'), flush=True)
                     if msg == b'K':
                         ready = True
-                    elif msg in (b'SRC-', b'SRC+') and pane in (1, 2, 4):
+                    elif msg in (b'SRC-', b'SRC+') and pane in (1, 2, 4, 5):
                         media.switch_source(1 if msg == b'SRC+' else -1)
                         refresh = 0
                     elif msg in ACTIONS:
@@ -94,7 +94,7 @@ def stream(fd, cava, player):
                 if not line:
                     raise RuntimeError("CAVA stopped")
                 fft = spectrum(line)
-                if pane in (0, 1, 3):
+                if pane in (0, 1, 3, 5):
                     os.write(fd, fft)
         if time.monotonic() >= refresh:
             try:
@@ -105,18 +105,18 @@ def stream(fd, cava, player):
                 media.update(pane, props)
             os.write(fd, packet)
             refresh = time.monotonic() + (.25 if pane else .5)
-        if not pane:
+        if pane in (0, 7):
             continue
         if generation != media.generation:
             generation = media.generation
             pending = b''
             previous = None
-        status = media.video_status if pane != 3 and media.frame is None else ''
+        status = media.video_status if pane not in (3, 6) and media.frame is None else ''
         caption = media.caption(pane)
-        # Above the spectrum on pane 2, centered on the other video panes.
-        if pane != 3 and media.frame is None and not status:
+        # Keep explicit lyrics in their own row even while video is unavailable.
+        if pane in (1, 2) and media.frame is None and not status:
             status, caption = caption, ''
-        text = (status, caption, pane != 3 and media.frame is None)
+        text = (status, caption, pane not in (3, 6) and media.frame is None)
         if text != previous:
             for tag, value in zip(('S', 'L'), text):
                 clean = ' '.join(value.split())[:180]

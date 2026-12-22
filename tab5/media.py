@@ -176,7 +176,7 @@ class Media:
             self.sources = VideoSources()
             step = 0
         # All video panes already fetch lyrics for fallback.
-        key = (track, pane in (1, 2, 4)) if pane and track else None
+        key = (track, pane in (1, 2, 4, 5)) if pane not in (0, 7) and track else None
         if self.key == key and not seek and not step:
             return
         if key == self.key and not key:
@@ -281,15 +281,15 @@ class Media:
 
     def render(self, pane):
         image = self.frame
-        if pane not in (1, 2, 4) or image is None or self.sent_frame is image:
+        if pane not in (1, 2, 4, 5) or image is None or self.sent_frame is image:
             return b''
         self.sent_frame = image
-        if pane == 1:
+        if pane in (1, 5):
             image = image.point(lambda c: int(c * .36))
             mirror = ImageOps.flip(image.crop((0, 162, 640, 213)))
             image.paste(mirror.point(lambda c: c // 2), (0, 213))
         binary = getattr(self, 'binary', False)
-        qualities = (40, 25, 15) if pane == 1 else (62, 44, 32, 20)
+        qualities = (40, 25, 15) if pane in (1, 5) else (62, 44, 32, 20)
         for quality in qualities:
             buf = io.BytesIO()
             image.save(buf, 'JPEG', quality=quality)
@@ -304,10 +304,12 @@ class Media:
         return b''
 
     def caption(self, pane):
-        if pane not in (3, 4) and (self.frame is not None or self.video_status):
+        if pane in (0, 7):
+            return ''
+        if pane not in (3, 4, 5, 6) and (self.frame is not None or self.video_status):
             return ''
         lines = self.lines
         if not lines:
-            return self.lyric_status if pane == 3 or self.frame is not None else ''
+            return self.lyric_status if pane in (3, 6) or self.frame is not None else ''
         index = bisect.bisect_right(lines, self.position(), key=lambda row: row[0]) - 1
         return lines[index][1] if index >= 0 else ''
