@@ -41,7 +41,8 @@ constexpr size_t stripBytes = stripWidth * 1280 * 2;
 uint16_t *stripVideo, *stripInk;
 constexpr size_t layerBytes = 528 * 1280 * 2;
 uint16_t *fftInk, *fftVideo;
-bool reversePanel, fftReady;
+bool reversePanel, fftReady, newBackground;
+int blendOffset, blendWidth;
 
 // Both planes are in panel scan order. Each horizontal FFT band is 18
 // adjacent rows, so a single column template can be copied without rotation.
@@ -53,7 +54,9 @@ int inkOffset(int y) { return reversePanel ? y-188 : 715-y; }
 bool blendSpectrum() {
   ppa_blend_oper_config_t mix = {};
   mix.in_bg.buffer = fftVideo;
-  mix.in_bg.pic_w = mix.in_bg.block_w = 528;
+  mix.in_bg.pic_w = 528;
+  mix.in_bg.block_w = blendWidth;
+  mix.in_bg.block_offset_x = blendOffset;
   mix.in_bg.pic_h = mix.in_bg.block_h = 1280;
   mix.in_bg.blend_cm = PPA_BLEND_COLOR_MODE_RGB565;
   mix.in_fg = mix.in_bg;
@@ -63,7 +66,7 @@ bool blendSpectrum() {
   mix.out.buffer_size = 720*1280*2;
   mix.out.pic_w = 720;
   mix.out.pic_h = 1280;
-  mix.out.block_offset_x = reversePanel ? 188 : 4;
+  mix.out.block_offset_x = (reversePanel ? 188 : 4) + blendOffset;
   mix.out.blend_cm = PPA_BLEND_COLOR_MODE_RGB565;
   return ppa_do_blend(blender, &mix) == ESP_OK;
 }
@@ -619,7 +622,8 @@ void loop() {
       nativeFront = nativeBack;
       if (pane == 1) std::swap(bandsFront, bandsBack);
       videoX = pane == 1 && nativeFront ? 640 : 0;
-      if (pane == 1 && nativeFront) {
+      newBackground = pane == 1 && nativeFront;
+      if (newBackground) {
         if (presenter) {
           presenting = true;
           xTaskNotifyGive(presenter);
@@ -627,7 +631,7 @@ void loop() {
       }
       hasVideo = true;
       repaint = pane != 1;
-      ++videoCount;
+      if (!newBackground) ++videoCount;
     }
     busy = false;
     videoLink.println("K");
@@ -714,7 +718,7 @@ void loop() {
     if (pane == 2 || pane == 4) return;
   }
   float rise = 1 - expf(-dt / .032f), fall = 1 - expf(-dt / .115f);
-  int strongest = 0;
+  int strongest = 0, dirtyHeight = 0;
   if (blending) finishVideo();
   lcd.startWrite();
   for (int i = 0; i < 48; i++) {
@@ -750,6 +754,7 @@ void loop() {
         put(baseline-cap+1, color);
       }
       int extent = oldCap[i] < 0 ? graphHeight : max(max(h, cap), max(oldHeight[i], oldCap[i]));
+      dirtyHeight = max(dirtyHeight, extent);
       int start = reversePanel ? graphHeight-extent : 0;
       for (int j = x; j < x+18; ++j)
         memcpy(inkRow(j)+(reversePanel ? 72 : 56)+start, band+start, (extent+50)*2);
@@ -788,7 +793,8 @@ void loop() {
     oldCap[i] = cap;
   }
   lcd.endWrite();
-  if (now - lastLabel >= 250) {
+  bool refreshPeak = now - lastLabel >= 250;
+  if (refreshPeak) {
     lastLabel = now;
     if (selected >= 0)
       oldHeight[selected] = graphHeight;
@@ -815,6 +821,12 @@ void loop() {
   }
   if (pane == 1 && hasVideo && nativeFront) {
     finishVideo();
+    // A held background only needs the rows touched by the current spectrum.
+    bool full = newBackground || refreshPeak;
+    blendWidth = full ? 528 : (dirtyHeight + 50 + 15) & ~15;
+    blendOffset = full ? 0 : (reversePanel ? 472-blendWidth : 56);
+    if (newBackground && fftReady) ++videoCount;
+    newBackground = false;
     if (fftReady && presenter) {
       blending = presenting = true;
       xTaskNotifyGive(presenter);
