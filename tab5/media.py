@@ -202,7 +202,8 @@ class Media:
             start = self.position()
             command = ['ffmpeg', '-nostdin', '-loglevel', 'error', '-rw_timeout', '8000000',
                        '-ss', str(start), '-i', url, '-an', '-vf',
-                       f'fps={FPS},scale=640:264:force_original_aspect_ratio=decrease,pad=640:264:(ow-iw)/2:(oh-ih)/2',
+                       'scale=640:264:force_original_aspect_ratio=decrease:force_divisible_by=2,'
+                       f'format=yuv420p,framerate=fps={FPS}:flags=scd,pad=640:264:(ow-iw)/2:(oh-ih)/2',
                        '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1']
             with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as proc:
                 try:
@@ -227,7 +228,7 @@ class Media:
                             if motion.frozen(frame, when):
                                 print('Static video, trying next source', flush=True)
                                 break
-                            # Preserve native 24/25/30 fps cadence on the 60 Hz clock.
+                            # Skip exact repeats, including stills held across scene cuts.
                             if generation == self.generation and raw != last_raw:
                                 self.frame = frame
                                 last_raw = raw
@@ -246,7 +247,7 @@ class Media:
             mirror = ImageOps.flip(image.crop((0, 162, 640, 213)))
             image.paste(mirror.point(lambda c: c // 2), (0, 213))
         binary = getattr(self, 'binary', False)
-        qualities = (40, 25, 15) if pane == 1 else (68, 48, 32, 20)
+        qualities = (40, 25, 15) if pane == 1 else (62, 44, 32, 20)
         for quality in qualities:
             buf = io.BytesIO()
             image.save(buf, 'JPEG', quality=quality)
