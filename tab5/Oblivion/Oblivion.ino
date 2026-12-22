@@ -264,10 +264,6 @@ void paintVideo() {
             memcpy(out, composed, rows*4);
           } else if (pane != 1 || y < 32 || y >= 240 || !spectrumPixel[sx]) {
             memcpy(out, tile[i], rows*4);
-            if (pane == 1 && sx >= 24 && sx < 1256 && y >= 32 && y < 224) {
-              int offset = (260 - (188 + 2*y) + 400) % 50;
-              if (offset < 32) out[rotation == 3 ? offset : 31-offset] = lgfx::color565(grid >> 16, (grid >> 8) & 255, grid & 255);
-            }
           }
           else if (y == 224) {
             int tail = rotation == 3 ? 24 : 0;
@@ -541,12 +537,7 @@ void drawPane() {
   if (pane == 1) {
     cachedLyric = "";
     lyricMask.fillScreen(0);
-    if (fftInk) {
-      memset(fftInk, 0, layerBytes);
-      for (int x = 24; x < 1256; ++x)
-        for (int y = 260; y <= baseline; y += 50)
-          inkRow(x)[inkOffset(y)] = lgfx::color565(23, 40, 54);
-    }
+    if (fftInk) memset(fftInk, 0, layerBytes);
   }
   drawFFTLabels();
 }
@@ -570,8 +561,9 @@ void fftLabel(int x, int y, const String &text, int size, uint32_t color, int wi
 void drawFFTLabels() {
   lcd.drawFastHLine(24, 183, contentWidth, grid);
   fftLabel(24, fftTitleY, "FFT  /  48 BANDS", 3, ice, 480);
-  for (int y = baseline - graphHeight; y <= baseline; y += 50)
-    lcd.drawFastHLine(24, y, contentWidth, grid);
+  if (pane != 1)
+    for (int y = baseline - graphHeight; y <= baseline; y += 50)
+      lcd.drawFastHLine(24, y, contentWidth, grid);
   for (int i = 0; i < 48; i++) {
     oldCap[i] = -1;
     if (!i || (i + 1) % 12 == 0)
@@ -739,7 +731,6 @@ void loop() {
     if (pane == 1 && hasVideo && nativeFront) {
       uint16_t band[400] = {};
       auto put = [&](int y, uint16_t c) { band[reversePanel ? y-260 : 659-y] = c; };
-      for (int y = 260; y <= baseline; y += 50) put(y, lgfx::color565(23, 40, 54));
       uint16_t color = accent ? lgfx::color565(255,117,73) : lgfx::color565(183,217,237);
       for (int pos = 0; pos < h; pos += 10)
         for (int j = 1; j <= min(6, h-pos); ++j) put(baseline-pos-j, color);
@@ -771,8 +762,9 @@ void loop() {
     } else {
       column.fillScreen(bg);
     }
-    for (int y = 10; y <= graphHeight + 10; y += 50)
-      column.drawFastHLine(0, y, 18, grid);
+    if (pane != 1)
+      for (int y = 10; y <= graphHeight + 10; y += 50)
+        column.drawFastHLine(0, y, 18, grid);
     for (int pos = 0; pos < h; pos += 10)
       column.fillRect(0, graphHeight + 10 - pos - min(6, h - pos), 18,
                       min(6, h - pos), accent ? hot : ice);
