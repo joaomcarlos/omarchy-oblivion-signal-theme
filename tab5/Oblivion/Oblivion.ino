@@ -109,7 +109,7 @@ size_t payload;
 bool busy;
 int videoX = 640;
 bool spectrumPixel[1280], prepareBands;
-constexpr int graphMaxHeight = 408, graphRows = 466;
+constexpr int graphMaxHeight = 455, graphRows = 505;
 constexpr int bandPixels = graphRows * 18;
 uint16_t *bandsFront, *bandsBack;
 M5Canvas *front = &picture, *nextFrame = &back;
@@ -615,7 +615,7 @@ void drawPane() {
   frameCount = videoCount = 0;
   lastReport = millis();
   drawToggles();
-  baseline = lcd.height() - (spectrumVideo() ? 52 : margin + 86);
+  baseline = lcd.height() - (spectrumVideo() ? 5 : margin + 86);
   graphHeight = baseline - ((layers[pane] & Lyrics) ? 310 : 260);
   for (int &height : oldHeight) height = 0;
   fftReady = newBackground = false;
@@ -852,7 +852,7 @@ void loop() {
     if (spectrumVideo() && hasVideo && nativeFront) {
       uint16_t band[graphRows] = {};
       int blockOffset = inkOffset(reversePanel ? baseline - graphMaxHeight
-                                               : baseline + 47);
+                                               : baseline);
       auto put = [&](int y, uint16_t c) {
         int offset = inkOffset(y) - blockOffset;
         if (offset >= 0 && offset < graphRows) band[offset] = c;
@@ -860,21 +860,15 @@ void loop() {
       uint16_t color = accent ? lgfx::color565(255,117,73) : lgfx::color565(183,217,237);
       for (int pos = 0; pos < h; pos += 10)
         for (int j = 1; j <= min(6, h-pos); ++j) put(baseline-pos-j, color);
-      int reflection = roundf(level[i]*50);
-      for (int pos = 0; pos < reflection; pos += 10) {
-        int rh = min(4, max(1, int(roundf((reflection-pos)*.4f))));
-        for (int j = 0; j < rh; ++j)
-          put(baseline+4+pos+j, accent ? lgfx::color565(137,62,42) : lgfx::color565(49,83,105));
-      }
       if (cap > 0) {
         put(baseline-cap, color);
         put(baseline-cap+1, color);
       }
       int extent = oldCap[i] < 0 ? graphHeight : max(max(h, cap), max(oldHeight[i], oldCap[i]));
       dirtyHeight = max(dirtyHeight, extent);
-      int start = inkOffset(reversePanel ? baseline - extent : baseline + 47);
+      int start = inkOffset(reversePanel ? baseline - extent : baseline);
       for (int j = x; j < x+18; ++j)
-        memcpy(inkRow(j)+start, band+(start-blockOffset), (extent+48)*2);
+        memcpy(inkRow(j)+start, band+(start-blockOffset), (extent+1)*2);
       oldHeight[i] = h;
       oldCap[i] = cap;
       continue;
@@ -895,17 +889,20 @@ void loop() {
     for (int pos = 0; pos < h; pos += 10)
       column.fillRect(0, graphHeight + 10 - pos - min(6, h - pos), 18,
                       min(6, h - pos), accent ? hot : ice);
-    int reflection = roundf(level[i] * 50);
-    for (int pos = 0; pos < reflection; pos += 10) {
-      int rh = min(4, max(1, int(roundf((reflection - pos) * .4f))));
-      column.fillRect(0, graphHeight + 14 + pos, 18, rh,
-                      accent ? 0x893e2au : 0x315369u);
+    if (!spectrumVideo() || !hasVideo) {
+      int reflection = roundf(level[i] * 50);
+      for (int pos = 0; pos < reflection; pos += 10) {
+        int rh = min(4, max(1, int(roundf((reflection - pos) * .4f))));
+        column.fillRect(0, graphHeight + 14 + pos, 18, rh,
+                        accent ? 0x893e2au : 0x315369u);
+      }
     }
     if (cap > 0)
       column.fillRect(0, graphHeight + 10 - cap, 18, 2, accent ? hot : ice);
     // Transfer only rows containing the previous or current signal.
     int extent = max(max(h, cap), max(oldHeight[i], oldCap[i]));
-    lcd.setClipRect(x, baseline - extent, 18, extent + 50);
+    lcd.setClipRect(x, baseline - extent, 18,
+                    extent + (spectrumVideo() && hasVideo ? 1 : 50));
     column.pushSprite(x, baseline - graphHeight - 10);
     lcd.clearClipRect();
     oldHeight[i] = h;
@@ -942,7 +939,7 @@ void loop() {
     finishVideo();
     // A held background only needs the rows touched by the current spectrum.
     bool full = newBackground || refreshPeak;
-    blendWidth = full ? 528 : (dirtyHeight + 48 + 15) & ~15;
+    blendWidth = full ? 528 : (dirtyHeight + 16) & ~15;
     blendOffset = full ? 0 : (reversePanel ? 528-blendWidth : 0);
     if (newBackground && fftReady) ++videoCount;
     newBackground = false;
