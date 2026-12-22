@@ -316,7 +316,7 @@ constexpr int heartBoxWidth = 560, heartBoxHeight = 440;
 constexpr uint32_t doubleTapMs = 650, heartDurationMs = 800;
 M5Canvas heartBackground(&lcd), heartOverlay(&lcd);
 uint32_t lastCenterTap, heartStarted, lastHeartPaint;
-bool heartPainted;
+bool heartPainted, heartLiked;
 
 void label(int x, int y, String s, int size, uint32_t color, int width) {
   lcd.fillRect(x, y, width, size * 8, bg);
@@ -343,6 +343,14 @@ uint16_t fadeHeartPixel(uint16_t base, float opacity) {
   return (r << 11) | (g << 5) | b;
 }
 
+bool heartContains(int px, int py) {
+  int left = px - 160, right = px - 400, top = py - 150;
+  bool inside = left*left + top*top <= 120*120 ||
+                right*right + top*top <= 120*120;
+  if (py >= 190) inside |= abs(px - 280) * 220 <= (420 - py) * 240;
+  return inside;
+}
+
 void updateHeart(uint32_t now) {
   if (!heartStarted || !heartBackground.getBuffer() || !heartOverlay.getBuffer()) return;
   int x = (lcd.width() - heartBoxWidth) / 2;
@@ -362,10 +370,11 @@ void updateHeart(uint32_t now) {
   float opacity = elapsed < 250 ? 1.f : 1.f - (elapsed - 250.f) / (heartDurationMs - 250.f);
   for (int py = 30; py <= 420; ++py) {
     for (int px = 40; px <= 520; ++px) {
-      int left = px - 160, right = px - 400, top = py - 150;
-      bool inside = left*left + top*top <= 120*120 || right*right + top*top <= 120*120;
-      if (py >= 190) inside |= abs(px - 280) * 220 <= (420 - py) * 240;
-      if (inside) {
+      bool inside = heartContains(px, py);
+      bool paint = inside && (heartLiked ||
+          !heartContains(px-10, py) || !heartContains(px+10, py) ||
+          !heartContains(px, py-10) || !heartContains(px, py+10));
+      if (paint) {
         int index = py * heartBoxWidth + px;
         overlay[index] = fadeHeartPixel(base[index], opacity);
       }
@@ -531,7 +540,8 @@ void receiveFrame(uint32_t now) {
   if (line.length() == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '7') {
     pane = line[1] - '0';
     drawPane();
-  } else if (line == "H+") {
+  } else if (line == "H+" || line == "H-") {
+    heartLiked = line == "H+";
     heartStarted = now;
   } else if (line.startsWith("M")) {
     lastMeta = now;
