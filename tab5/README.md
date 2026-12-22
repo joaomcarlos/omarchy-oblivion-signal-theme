@@ -49,4 +49,6 @@ or Spotify, run `~/Applications/OblivionTab5.app/Contents/MacOS/OblivionTab5
 
 USB lines use F plus 48 two-digit hex levels, or M plus a playing flag,
 tab, title, tab and artist. A bare M clears the track. Touch sends P, T or N
-for previous, play/pause or next. FPS reports count display loop iterations.
+for previous, play/pause or next. On Linux, HEART toggles the current track
+saved state and H+/H- confirm the result to the firmware. FPS reports display
+loop iterations.

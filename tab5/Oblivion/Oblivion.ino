@@ -312,6 +312,11 @@ uint32_t hold[48], lastAudio, lastMeta, lastFrame, lastLabel, lastReport;
 int frameCount, selected = -1, oldHeight[48], oldCap[48];
 String line, metadata;
 bool playing, connected;
+constexpr int heartBoxWidth = 560, heartBoxHeight = 440;
+constexpr uint32_t doubleTapMs = 350, heartDurationMs = 800;
+M5Canvas heartBackground(&lcd), heartOverlay(&lcd);
+uint32_t lastCenterTap, heartStarted, lastHeartPaint;
+bool heartPainted;
 
 void label(int x, int y, String s, int size, uint32_t color, int width) {
   lcd.fillRect(x, y, width, size * 8, bg);
@@ -330,6 +335,46 @@ constexpr int margin = 24;
 int contentWidth, controlsX, baseline, graphHeight;
 
 int bandX(int i) { return margin + i * (contentWidth - 24) / 47; }
+
+uint16_t fadeHeartPixel(uint16_t base, float opacity) {
+  int r = ((base >> 11) & 31) * (1 - opacity) + 31 * opacity;
+  int g = ((base >> 5) & 63) * (1 - opacity) + 28 * opacity;
+  int b = (base & 31) * (1 - opacity) + 9 * opacity;
+  return (r << 11) | (g << 5) | b;
+}
+
+void updateHeart(uint32_t now) {
+  if (!heartStarted || !heartBackground.getBuffer() || !heartOverlay.getBuffer()) return;
+  int x = (lcd.width() - heartBoxWidth) / 2;
+  int y = (lcd.height() - heartBoxHeight) / 2;
+  uint32_t elapsed = now - heartStarted;
+  if (elapsed >= heartDurationMs) {
+    if (heartPainted) heartBackground.pushSprite(x, y);
+    heartStarted = 0;
+    heartPainted = false;
+    return;
+  }
+  if (heartPainted && now - lastHeartPaint < 33) return;
+  auto base = (uint16_t*)heartBackground.getBuffer();
+  auto overlay = (uint16_t*)heartOverlay.getBuffer();
+  if (!heartPainted) lcd.readRect(x, y, heartBoxWidth, heartBoxHeight, base);
+  memcpy(overlay, base, heartBoxWidth * heartBoxHeight * sizeof(uint16_t));
+  float opacity = elapsed < 250 ? 1.f : 1.f - (elapsed - 250.f) / (heartDurationMs - 250.f);
+  for (int py = 30; py <= 420; ++py) {
+    for (int px = 40; px <= 520; ++px) {
+      int left = px - 160, right = px - 400, top = py - 150;
+      bool inside = left*left + top*top <= 120*120 || right*right + top*top <= 120*120;
+      if (py >= 190) inside |= abs(px - 280) * 220 <= (420 - py) * 240;
+      if (inside) {
+        int index = py * heartBoxWidth + px;
+        overlay[index] = fadeHeartPixel(base[index], opacity);
+      }
+    }
+  }
+  heartOverlay.pushSprite(x, y);
+  lastHeartPaint = now;
+  heartPainted = true;
+}
 
 void button(int i, bool pressed = false) {
   int x = controlsX + i * 137;
@@ -486,6 +531,8 @@ void receiveFrame(uint32_t now) {
   if (line.length() == 2 && line[0] == 'V' && line[1] >= '0' && line[1] <= '7') {
     pane = line[1] - '0';
     drawPane();
+  } else if (line == "H+") {
+    heartStarted = now;
   } else if (line.startsWith("M")) {
     lastMeta = now;
     track(line.substring(1));
@@ -546,6 +593,10 @@ void setup() {
   lyricMask.setColorDepth(16);
   lyricMask.createSprite(1280, lyricHeight + 32);
   lyricMask.setTextWrap(false);
+  heartBackground.setColorDepth(16);
+  heartBackground.createSprite(heartBoxWidth, heartBoxHeight);
+  heartOverlay.setColorDepth(16);
+  heartOverlay.createSprite(heartBoxWidth, heartBoxHeight);
   back.setColorDepth(16);
   back.createSprite(640, 264);
   xTaskCreatePinnedToCore(decodeVideo, "video", 16384, nullptr, 1, &decoder, 0);
@@ -698,6 +749,11 @@ void loop() {
       drawPane();
     } else if ((layers[pane] & Video) && (t.x < 128 || t.x >= lcd.width() - 128)) {
       videoLink.println(t.x < 128 ? "SRC-" : "SRC+");
+    } else if (connected && t.x >= 128 && t.x < lcd.width() - 128) {
+      if (lastCenterTap && now - lastCenterTap <= doubleTapMs) {
+        videoLink.println("HEART");
+        lastCenterTap = 0;
+      } else lastCenterTap = now;
     }
   }
   if (now - lastMeta > 3000) {
@@ -767,7 +823,10 @@ void loop() {
       frameCount = videoCount = 0;
       lastReport = now;
     }
-    if (!(layers[pane] & Spectrum)) return;
+    if (!(layers[pane] & Spectrum)) {
+      updateHeart(now);
+      return;
+    }
   }
   float rise = 1 - expf(-dt / .032f), fall = 1 - expf(-dt / .115f);
   int strongest = 0, dirtyHeight = 0;
@@ -895,4 +954,5 @@ void loop() {
     lastReport = now;
     frameCount = 0;
   }
+  updateHeart(now);
 }

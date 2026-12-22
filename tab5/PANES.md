@@ -2,7 +2,7 @@
 
 Tap **FFT**, **Lyrics** or **Video** beside the playback buttons to toggle each layer independently. An orange square marks an active layer. The display starts with FFT alone. You can enable all three together or turn everything off and leave the track information and playback controls visible.
 
-With Video enabled, tap the left or right edge to select the previous or next video for the current song. Changing layers keeps that selection. The playback buttons still control Spotify. Tapping the middle of the video does nothing.
+With Video enabled, tap the left or right edge to select the previous or next video for the current song. Changing layers keeps that selection. The playback buttons still control Spotify. Double-tap the middle to like or unlike the current Spotify track; a confirmed like shows a large fading heart.
 
 Use the updated firmware and Linux feed together. In addition to the base feed dependencies, install `yt-dlp`, `ffmpeg`, and Pillow for the Python interpreter running the service. Alternatively install Pillow locally with `uv pip install --python /usr/bin/python --target ~/.local/lib/oblivion-tab5 pillow`. Run `/usr/bin/python -m unittest test_media` from this directory.
 

@@ -48,7 +48,13 @@ def stream(fd, cava, player):
     pending = b''
     previous = None
     generation = -1
+    displayed_track = None
+    like = None
     while True:
+        if like and like.poll() is not None:
+            reply = like.communicate()[0].strip()
+            os.write(fd, b'H' + (reply if reply in (b'+', b'-') else b'?') + b'\n')
+            like = None
         timeout = .002 if ready and pane in (1, 2, 4, 5) else .025
         for key, _ in sel.select(0 if pending else timeout):
             if key.fd == fd:
@@ -80,6 +86,10 @@ def stream(fd, cava, player):
                     elif msg in (b'SRC-', b'SRC+') and pane in (1, 2, 4, 5):
                         media.switch_source(1 if msg == b'SRC+' else -1)
                         refresh = 0
+                    elif msg == b'HEART' and displayed_track and like is None:
+                        # Keep the video loop responsive while the desktop confirms the change.
+                        like = subprocess.Popen([sys.executable, Path(__file__).with_name('spotify_like.py'),
+                                                 displayed_track], stdout=subprocess.PIPE)
                     elif msg in ACTIONS:
                         try:
                             player.call_sync(ACTIONS[msg], None, Gio.DBusCallFlags.NONE, 500, None)
@@ -103,6 +113,7 @@ def stream(fd, cava, player):
                 props, packet = {}, b"M\n"
             if media:
                 media.update(pane, props)
+            displayed_track = props.get('Metadata', {}).get('mpris:trackid')
             os.write(fd, packet)
             refresh = time.monotonic() + (.25 if pane else .5)
         if pane in (0, 7):
