@@ -1112,6 +1112,7 @@ while true {
         if message.count == 2, message.first == "V",
            let requested = Int(message.dropFirst()), (0...7).contains(requested) {
             pane = requested
+            log("Pane \(requested + 1)")
             lastMedia = nil
             mediaReady = true
             pendingVideo.removeAll()
@@ -1122,7 +1123,7 @@ while true {
             if !noMedia { media.switchSource(message == "SRC+" ? 1 : -1) }
         } else if message == "P" || message == "T" || message == "N" {
             if !noSpotify { spotify.request(message) }
-        } else if message.hasPrefix("FPS ") {
+        } else if message.hasPrefix("FPS ") || message.hasPrefix("RATE ") {
             log(message)
         }
     }
