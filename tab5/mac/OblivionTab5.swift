@@ -18,6 +18,7 @@ let arguments = CommandLine.arguments
 let selfTest = arguments.contains("--selftest")
 let noAudio = arguments.contains("--no-audio")
 let noSpotify = arguments.contains("--no-spotify")
+let noMedia = arguments.contains("--no-media")
 var explicitPort: String?
 if let index = arguments.firstIndex(of: "--port"), index + 1 < arguments.count {
     explicitPort = arguments[index + 1]
@@ -408,8 +409,13 @@ final class SerialPort {
 
     @discardableResult
     func write(_ line: String) -> Bool {
+        write(Data(line.utf8))
+    }
+
+    @discardableResult
+    func write(_ data: Data) -> Bool {
         guard fd >= 0 else { return false }
-        let bytes = Array(line.utf8)
+        let bytes = Array(data)
         var offset = 0
         while offset < bytes.count {
             let written = bytes.withUnsafeBytes { raw in
@@ -474,9 +480,19 @@ final class SerialPort {
 // MARK: - Spotify
 
 final class SpotifyClient {
+    struct Snapshot: Equatable {
+        let playing: Bool
+        let title: String
+        let artist: String
+        let album: String
+        let duration: TimeInterval
+        let position: TimeInterval
+    }
+
     private let queue = DispatchQueue(label: "com.joaocarlos.oblivion-tab5.spotify")
     private let lock = NSLock()
     private var packet = "M"
+    private var snapshot: Snapshot?
     private var started = false
     private var lastError: String?
 
@@ -490,11 +506,15 @@ final class SpotifyClient {
         try
             set trackName to name of current track
             set trackArtist to artist of current track
+            set trackAlbum to album of current track
+            set trackDuration to duration of current track
         on error
             set trackName to ""
             set trackArtist to ""
+            set trackAlbum to ""
+            set trackDuration to 0
         end try
-        return stateFlag & tab & trackName & tab & trackArtist
+        return stateFlag & tab & trackName & tab & trackArtist & tab & trackAlbum & tab & (trackDuration as text) & tab & (player position as text)
     end tell
     """
     private let actionScripts: [String: String] = [
@@ -523,6 +543,12 @@ final class SpotifyClient {
         return packet
     }
 
+    func latestSnapshot() -> Snapshot? {
+        lock.lock()
+        defer { lock.unlock() }
+        return snapshot
+    }
+
     private func scheduleRefresh() {
         refresh()
         queue.asyncAfter(deadline: .now() + 0.5) { self.scheduleRefresh() }
@@ -546,21 +572,37 @@ final class SpotifyClient {
     private func refresh() {
         guard spotifyRunning() else {
             setPacket("M")
+            lock.lock()
+            snapshot = nil
+            lock.unlock()
             return
         }
         guard let result = runScript(metadataScript) else {
             setPacket("M")
+            lock.lock()
+            snapshot = nil
+            lock.unlock()
             return
         }
-        let parts = result.split(separator: "\t", maxSplits: 2, omittingEmptySubsequences: false)
-        guard parts.count == 3 else {
+        let parts = result.split(separator: "\t", omittingEmptySubsequences: false)
+        guard parts.count == 6 else {
             setPacket("M")
+            lock.lock()
+            snapshot = nil
+            lock.unlock()
             return
         }
         let playing = parts[0].trimmingCharacters(in: .whitespacesAndNewlines) == "1" ? "1" : "0"
         let title = clean(String(parts[1]))
         let artist = clean(String(parts[2]))
-        setPacket("M\(playing)\t\(title.isEmpty ? "Spotify" : title)\t\(artist)")
+        let album = clean(String(parts[3]))
+        let duration = Double(parts[4].replacingOccurrences(of: ",", with: ".")) ?? 0
+        let position = Double(parts[5].replacingOccurrences(of: ",", with: ".")) ?? 0
+        lock.lock()
+        packet = "M\(playing)\t\(title.isEmpty ? "Spotify" : title)\t\(artist)"
+        snapshot = Snapshot(playing: playing == "1", title: title, artist: artist, album: album,
+                            duration: duration / 1000, position: position)
+        lock.unlock()
     }
 
     private func runScript(_ source: String) -> String? {
@@ -576,6 +618,339 @@ final class SpotifyClient {
             return nil
         }
         return result.stringValue
+    }
+}
+
+// MARK: - Video and lyrics
+
+final class MediaBridge {
+    struct LyricLine {
+        let at: TimeInterval
+        let text: String
+    }
+
+    private static let videoPanes = Set([1, 2, 4, 5])
+    private let worker = DispatchQueue(label: "com.joaocarlos.oblivion-tab5.media",
+                                       qos: .userInitiated)
+    private let lock = NSLock()
+    private var pane = 0
+    private var generation = 0
+    private var key = ""
+    private var lines: [LyricLine] = []
+    private var lyricStatus = ""
+    private var videoStatus = ""
+    private var frame: Data?
+    private var position = 0.0
+    private var positionStamp = ProcessInfo.processInfo.systemUptime
+    private var playing = false
+    private var sourceStep = 0
+    private var decoder: Process?
+
+    func update(snapshot: SpotifyClient.Snapshot?, pane: Int) {
+        lock.lock()
+        let paneChanged = self.pane != pane
+        self.pane = pane
+        if paneChanged && !Self.videoPanes.contains(pane) {
+            decoder?.terminate()
+            decoder = nil
+            frame = nil
+            videoStatus = ""
+        }
+        lock.unlock()
+        guard let snapshot = snapshot, !snapshot.title.isEmpty else { return }
+        let newKey = [snapshot.title, snapshot.artist, snapshot.album, String(snapshot.duration)].joined(separator: "\0")
+        lock.lock()
+        position = snapshot.position
+        positionStamp = ProcessInfo.processInfo.systemUptime
+        playing = snapshot.playing
+        let changed = key != newKey
+        if changed {
+            key = newKey
+            generation += 1
+            lines.removeAll()
+            frame = nil
+            lyricStatus = "Finding lyrics..."
+            videoStatus = Self.videoPanes.contains(pane) ? "Finding video..." : ""
+            decoder?.terminate()
+            decoder = nil
+            sourceStep = 0
+            let token = generation
+            lock.unlock()
+            fetchLyrics(snapshot: snapshot, generation: token)
+            if Self.videoPanes.contains(pane) {
+                fetchVideo(snapshot: snapshot, generation: token, offset: 0)
+            }
+            return
+        }
+        let videoEnabled = Self.videoPanes.contains(pane)
+        let startVideo = paneChanged && videoEnabled
+        if startVideo {
+            generation += 1
+            videoStatus = "Finding video..."
+        }
+        let token = generation
+        lock.unlock()
+        if startVideo {
+            fetchVideo(snapshot: snapshot, generation: token, offset: sourceStep)
+        }
+    }
+
+    func switchSource(_ delta: Int) {
+        lock.lock()
+        sourceStep += delta
+        generation += 1
+        let token = generation
+        decoder?.terminate()
+        decoder = nil
+        frame = nil
+        videoStatus = "Finding video..."
+        let validTrack = !key.isEmpty
+        lock.unlock()
+        guard validTrack, let snapshot = mediaSnapshot else { return }
+        fetchVideo(snapshot: snapshot, generation: token, offset: sourceStep)
+    }
+
+    private var mediaSnapshot: SpotifyClient.Snapshot? {
+        spotify.latestSnapshot()
+    }
+
+    func takeText() -> (status: String, caption: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        let elapsed = playing ? ProcessInfo.processInfo.systemUptime - positionStamp : 0
+        let now = position + elapsed
+        var caption = ""
+        if let index = lines.lastIndex(where: { $0.at <= now }) {
+            caption = lines[index].text
+        }
+        var status = Self.videoPanes.contains(pane) && frame == nil ? videoStatus : ""
+        if Self.videoPanes.contains(pane) && frame == nil && status.isEmpty {
+            status = lyricStatus.isEmpty ? caption : lyricStatus
+            caption = ""
+        } else if !Self.videoPanes.contains(pane) && caption.isEmpty {
+            status = lyricStatus
+        }
+        return (status, caption)
+    }
+
+    func takeFrame() -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard Self.videoPanes.contains(pane), let frame = frame else { return nil }
+        self.frame = nil
+        return frame
+    }
+
+    private func current(_ token: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return generation == token
+    }
+
+    private func fetchLyrics(snapshot: SpotifyClient.Snapshot, generation token: Int) {
+        worker.async {
+            var components = URLComponents(string: "https://lrclib.net/api/get")
+            components?.queryItems = [
+                URLQueryItem(name: "track_name", value: snapshot.title),
+                URLQueryItem(name: "artist_name", value: snapshot.artist),
+                URLQueryItem(name: "album_name", value: snapshot.album),
+                URLQueryItem(name: "duration", value: String(Int(snapshot.duration.rounded()))),
+            ]
+            guard let url = components?.url,
+                  let data = self.output("/usr/bin/curl", [
+                    "-fsSL", "--max-time", "8", url.absoluteString,
+                  ]).data(using: .utf8),
+                  let object = try? JSONSerialization.jsonObject(with: data),
+                  let json = object as? [String: Any] else {
+                if self.current(token) {
+                    self.lock.lock()
+                    self.lyricStatus = ""
+                    self.lock.unlock()
+                }
+                return
+            }
+            let synced = json["syncedLyrics"] as? String ?? ""
+            let expression = try! NSRegularExpression(
+                pattern: #"\[(\d+):(\d+(?:\.\d+)?)\](.*)"#)
+            var parsed: [LyricLine] = []
+            for match in expression.matches(in: synced,
+                                             range: NSRange(synced.startIndex..., in: synced)) {
+                guard let minuteRange = Range(match.range(at: 1), in: synced),
+                      let secondRange = Range(match.range(at: 2), in: synced),
+                      let textRange = Range(match.range(at: 3), in: synced),
+                      let minutes = Double(synced[minuteRange]),
+                      let seconds = Double(synced[secondRange]) else { continue }
+                let text = Self.panelText(String(synced[textRange])
+                    .trimmingCharacters(in: .whitespacesAndNewlines))
+                if !text.isEmpty {
+                    parsed.append(LyricLine(at: minutes * 60 + seconds, text: text))
+                }
+            }
+            guard self.current(token) else { return }
+            self.lock.lock()
+            self.lines = parsed.sorted { $0.at < $1.at }
+            self.lyricStatus = ""
+            self.lock.unlock()
+        }
+    }
+
+    private func fetchVideo(snapshot: SpotifyClient.Snapshot, generation token: Int, offset: Int) {
+        guard !noMedia, let ytDlp = Self.tool("yt-dlp"), let ffmpeg = Self.tool("ffmpeg") else {
+            lock.lock()
+            videoStatus = "Video requires yt-dlp and ffmpeg"
+            lock.unlock()
+            return
+        }
+        worker.async {
+            let query = "\(snapshot.artist) \(snapshot.title) official music video"
+            let listing = self.output(ytDlp, [
+                "--ignore-config", "--no-cache-dir", "--no-playlist", "--socket-timeout", "8",
+                "--flat-playlist",
+                "-j", "ytsearch8:\(query)",
+            ])
+            let ids = listing.split(separator: "\n").compactMap { row -> String? in
+                guard let data = String(row).data(using: .utf8),
+                      let object = try? JSONSerialization.jsonObject(with: data),
+                      let item = object as? [String: Any] else {
+                    return nil
+                }
+                return item["id"] as? String
+            }
+            guard !ids.isEmpty, self.current(token) else {
+                if self.current(token) {
+                    self.lock.lock()
+                    self.videoStatus = "Video unavailable"
+                    self.lock.unlock()
+                }
+                return
+            }
+            let selected = ids[((offset % ids.count) + ids.count) % ids.count]
+            let stream = self.output(ytDlp, [
+                "--ignore-config", "--no-cache-dir", "--no-playlist", "--socket-timeout", "8",
+                "-f", "bv[height<=480][protocol=https]/b[protocol=https]",
+                "-g", "https://www.youtube.com/watch?v=\(selected)",
+            ]).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard stream.hasPrefix("https://"), self.current(token) else {
+                if self.current(token) {
+                    self.lock.lock()
+                    self.videoStatus = "Video unavailable"
+                    self.lock.unlock()
+                }
+                return
+            }
+            self.decodeVideo(ffmpeg: ffmpeg, url: stream, position: snapshot.position,
+                             generation: token)
+        }
+    }
+
+    private func decodeVideo(ffmpeg: String, url: String, position: TimeInterval,
+                             generation token: Int) {
+        let process = Process()
+        let stdout = Pipe()
+        process.executableURL = URL(fileURLWithPath: ffmpeg)
+        process.arguments = [
+            "-nostdin", "-loglevel", "error", "-rw_timeout", "8000000",
+            "-ss", String(position), "-re", "-i", url, "-an", "-vf",
+            "scale=640:264:force_original_aspect_ratio=decrease:force_divisible_by=2,"
+                + "pad=640:264:(ow-iw)/2:(oh-ih)/2,fps=20",
+            "-q:v", "10", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+        ]
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        lock.lock()
+        decoder = process
+        lock.unlock()
+        do {
+            try process.run()
+        } catch {
+            logError("video decoder: \(error)")
+            return
+        }
+        var buffer = [UInt8]()
+        while current(token) && process.isRunning {
+            let data = stdout.fileHandleForReading.readData(ofLength: 32768)
+            if data.isEmpty { break }
+            buffer.append(contentsOf: data)
+            var start: Int?
+            var end: Int?
+            if buffer.count > 1 {
+                for index in 0..<(buffer.count - 1) {
+                    if buffer[index] == 0xff && buffer[index + 1] == 0xd8 {
+                        start = index
+                        break
+                    }
+                }
+                if let start = start, buffer.count > start + 3 {
+                    for index in start + 2..<(buffer.count - 1) {
+                        if buffer[index] == 0xff && buffer[index + 1] == 0xd9 {
+                            end = index + 2
+                            break
+                        }
+                    }
+                }
+            }
+            if let start = start, let end = end {
+                let jpeg = Data(buffer[start..<end])
+                buffer.removeFirst(end)
+                if jpeg.count <= 24576 {
+                    lock.lock()
+                    frame = jpeg
+                    videoStatus = ""
+                    lock.unlock()
+                }
+            }
+            if buffer.count > 262144 { buffer.removeFirst(buffer.count - 262144) }
+        }
+        if current(token) {
+            lock.lock()
+            videoStatus = frame == nil ? "Video unavailable" : ""
+            lock.unlock()
+        }
+    }
+
+    private func output(_ path: String, _ arguments: [String]) -> String {
+        let process = Process()
+        let stdout = Pipe()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return "" }
+        let data = stdout.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    private static func tool(_ name: String) -> String? {
+        ["/opt/homebrew/bin/\(name)", "/usr/local/bin/\(name)", "/usr/bin/\(name)"]
+            .first { FileManager.default.isExecutableFile(atPath: $0) }
+    }
+
+    private static func panelText(_ value: String) -> String {
+        let replacements: [Character: String] = [
+            "\u{00a0}": " ", "\u{2010}": "-", "\u{2011}": "-", "\u{2012}": "-",
+            "\u{2013}": "-", "\u{2014}": "-", "\u{2018}": "'", "\u{2019}": "'",
+            "\u{201c}": "\"", "\u{201d}": "\"", "\u{2026}": "...", "\u{00df}": "ss",
+            "\u{00e6}": "ae", "\u{00c6}": "AE", "\u{00f8}": "o", "\u{00d8}": "O",
+            "\u{0153}": "oe", "\u{0152}": "OE", "\u{0142}": "l", "\u{0141}": "L",
+        ]
+        var translated = ""
+        for character in value {
+            translated += replacements[character] ?? String(character)
+        }
+        let folded = translated.folding(options: [.diacriticInsensitive, .widthInsensitive],
+                                        locale: Locale(identifier: "en_US_POSIX"))
+        var output = ""
+        for scalar in folded.unicodeScalars {
+            if (0x20...0x7e).contains(scalar.value) {
+                output += String(scalar)
+            } else if CharacterSet.whitespacesAndNewlines.contains(scalar) {
+                output += " "
+            } else {
+                output += "?"
+            }
+        }
+        return output
     }
 }
 
@@ -615,6 +990,7 @@ signal(SIGINT) { _ in exit(0) }
 let buffer = SampleBuffer()
 let serial = SerialPort(explicitPath: explicitPort)
 let spotify = SpotifyClient()
+let media = MediaBridge()
 var capture: Capture?
 var analyzer: Analyzer?
 var samples = [Float](repeating: 0, count: fftSize)
@@ -623,6 +999,9 @@ var silenceChecked = true
 var lastMeta = 0.0
 var nextFrame = 0.0
 let frameInterval = 1.0 / frameRate
+var pane = 0
+var mediaReady = true
+var lastMedia: (String, String)?
 
 log("Oblivion Tab5 host waiting for Tab5 USB port")
 
@@ -665,7 +1044,17 @@ while true {
 
     for line in serial.readLines() {
         let message = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        if message == "P" || message == "T" || message == "N" {
+        if message.count == 2, message.first == "V",
+           let requested = Int(message.dropFirst()), (0...7).contains(requested) {
+            pane = requested
+            lastMedia = nil
+            mediaReady = true
+            media.update(snapshot: spotify.latestSnapshot(), pane: pane)
+        } else if message == "K" {
+            mediaReady = true
+        } else if message == "SRC-" || message == "SRC+" {
+            if !noMedia { media.switchSource(message == "SRC+" ? 1 : -1) }
+        } else if message == "P" || message == "T" || message == "N" {
             if !noSpotify { spotify.request(message) }
         } else if message.hasPrefix("FPS ") {
             log(message)
@@ -706,6 +1095,41 @@ while true {
         if serial.fd >= 0 && !noSpotify {
             serial.write(spotify.latestPacket() + "\n")
         }
+        if !noMedia, pane != 0, pane != 7, serial.fd >= 0 {
+            let snapshot = spotify.latestSnapshot()
+            media.update(snapshot: snapshot, pane: pane)
+            let text = media.takeText()
+            if lastMedia?.0 != text.status || lastMedia?.1 != text.caption {
+                lastMedia = (text.status, text.caption)
+                let cleanStatus = text.status.split(whereSeparator: \.isWhitespace)
+                    .joined(separator: " ")
+                let cleanCaption = text.caption.split(whereSeparator: \.isWhitespace)
+                    .joined(separator: " ")
+                serial.write("S\(pane)\(cleanStatus)\n")
+                serial.write("L\(pane)\(cleanCaption)\n")
+            }
+        }
+    }
+    if !noMedia, mediaReady, serial.fd >= 0, let jpeg = media.takeFrame() {
+        serial.write("B\(pane)J\n")
+        mediaReady = false
+        var offset = 0
+        while offset < jpeg.count {
+            let count = min(768, jpeg.count - offset)
+            var packet = Data([0x4a])
+            for byte in jpeg[offset..<(offset + count)] {
+                if byte == 0x0a || byte == 0x0b {
+                    packet.append(0x0b)
+                    packet.append(byte ^ 0x20)
+                } else {
+                    packet.append(byte)
+                }
+            }
+            packet.append(0x0a)
+            if !serial.write(packet) { break }
+            offset += count
+        }
+        serial.write("E\(pane)\n")
     }
 
     usleep(5_000)

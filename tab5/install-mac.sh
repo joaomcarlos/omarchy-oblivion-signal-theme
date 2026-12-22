@@ -7,6 +7,10 @@ label=com.joaocarlos.oblivion-tab5
 app="$HOME/Applications/OblivionTab5.app"
 agent="$HOME/Library/LaunchAgents/$label.plist"
 
+if ! command -v yt-dlp >/dev/null 2>&1 || ! command -v ffmpeg >/dev/null 2>&1; then
+    echo "Warning: yt-dlp and ffmpeg are recommended for Tab5 video. Install with: brew install yt-dlp ffmpeg" >&2
+fi
+
 mkdir -p "$HOME/Applications" "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
 tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
