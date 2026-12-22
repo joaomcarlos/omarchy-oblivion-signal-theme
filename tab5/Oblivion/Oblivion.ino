@@ -109,7 +109,8 @@ size_t payload;
 bool busy;
 int videoX = 640;
 bool spectrumPixel[1280], prepareBands;
-constexpr int bandPixels = 410 * 18;
+constexpr int graphMaxHeight = 408, graphRows = 466;
+constexpr int bandPixels = graphRows * 18;
 uint16_t *bandsFront, *bandsBack;
 M5Canvas *front = &picture, *nextFrame = &back;
 
@@ -144,7 +145,7 @@ void decodeVideo(void*) {
       for (int i = 0; i < 48; ++i) {
         int x = bandX(i) + 3;
         auto out = bandsBack + i*bandPixels;
-        for (int y = 0; y < 410; y += 2, out += 36) {
+        for (int y = 0; y < graphRows; y += 2, out += 36) {
           auto row = src + (31 + y/2)*640;
           for (int j = 0; j < 18; ++j) out[j] = row[(x+j)/2];
           memcpy(out+18, out, 36);
@@ -576,11 +577,11 @@ void setup() {
   contentWidth = lcd.width() - 2 * margin;
   controlsX = lcd.width() - margin - (2 * 137 + 124);
   baseline = lcd.height() - margin - 86;
-  graphHeight = baseline - 260;
+  graphHeight = graphMaxHeight;
   for (int i = 0; i < 48; ++i)
     memset(spectrumPixel + bandX(i) + 3, 1, 18);
   column.setColorDepth(16);
-  column.createSprite(18, graphHeight + 60);
+  column.createSprite(18, graphRows);
   lcd.fillScreen(bg);
   lcd.setTextWrap(false);
   metadata = "?";
@@ -614,6 +615,7 @@ void drawPane() {
   frameCount = videoCount = 0;
   lastReport = millis();
   drawToggles();
+  baseline = lcd.height() - (spectrumVideo() ? 52 : margin + 86);
   graphHeight = baseline - ((layers[pane] & Lyrics) ? 310 : 260);
   for (int &height : oldHeight) height = 0;
   fftReady = newBackground = false;
@@ -656,7 +658,7 @@ void drawFFTLabels() {
       lcd.drawFastHLine(24, y, contentWidth, grid);
   for (int i = 0; i < 48; i++) {
     oldCap[i] = -1;
-    if (!i || (i + 1) % 12 == 0)
+    if (!spectrumVideo() && (!i || (i + 1) % 12 == 0))
       fftLabel(bandX(i), fftNumbersY, i ? String(i + 1) : "01", 2,
             muted, 24);
   }
@@ -848,8 +850,13 @@ void loop() {
     int x = bandX(i) + 3;
     bool accent = i == selected;
     if (spectrumVideo() && hasVideo && nativeFront) {
-      uint16_t band[400] = {};
-      auto put = [&](int y, uint16_t c) { band[reversePanel ? y-260 : 659-y] = c; };
+      uint16_t band[graphRows] = {};
+      int blockOffset = inkOffset(reversePanel ? baseline - graphMaxHeight
+                                               : baseline + 47);
+      auto put = [&](int y, uint16_t c) {
+        int offset = inkOffset(y) - blockOffset;
+        if (offset >= 0 && offset < graphRows) band[offset] = c;
+      };
       uint16_t color = accent ? lgfx::color565(255,117,73) : lgfx::color565(183,217,237);
       for (int pos = 0; pos < h; pos += 10)
         for (int j = 1; j <= min(6, h-pos); ++j) put(baseline-pos-j, color);
@@ -865,9 +872,9 @@ void loop() {
       }
       int extent = oldCap[i] < 0 ? graphHeight : max(max(h, cap), max(oldHeight[i], oldCap[i]));
       dirtyHeight = max(dirtyHeight, extent);
-      int start = reversePanel ? 350-extent : 0;
+      int start = inkOffset(reversePanel ? baseline - extent : baseline + 47);
       for (int j = x; j < x+18; ++j)
-        memcpy(inkRow(j)+(reversePanel ? 72 : 56)+start, band+start, (extent+50)*2);
+        memcpy(inkRow(j)+start, band+(start-blockOffset), (extent+48)*2);
       oldHeight[i] = h;
       oldCap[i] = cap;
       continue;
@@ -876,7 +883,7 @@ void loop() {
       auto dst = (uint16_t*)column.getBuffer();
       int top = graphHeight + 10 - max(max(h, cap), max(oldHeight[i], oldCap[i]));
       int offset = top * 18;
-      int sourceOffset = offset + (350-graphHeight)*18;
+      int sourceOffset = offset + (graphMaxHeight-graphHeight)*18;
       memcpy(dst + offset, bandsFront + i*bandPixels + sourceOffset,
              (bandPixels-sourceOffset)*sizeof(uint16_t));
     } else {
@@ -935,8 +942,8 @@ void loop() {
     finishVideo();
     // A held background only needs the rows touched by the current spectrum.
     bool full = newBackground || refreshPeak;
-    blendWidth = full ? 528 : (dirtyHeight + 50 + 15) & ~15;
-    blendOffset = full ? 0 : (reversePanel ? 472-blendWidth : 56);
+    blendWidth = full ? 528 : (dirtyHeight + 48 + 15) & ~15;
+    blendOffset = full ? 0 : (reversePanel ? 528-blendWidth : 0);
     if (newBackground && fftReady) ++videoCount;
     newBackground = false;
     if (fftReady && presenter) {
