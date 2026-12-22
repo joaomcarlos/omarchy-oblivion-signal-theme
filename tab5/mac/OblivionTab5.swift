@@ -909,7 +909,7 @@ final class MediaBridge {
             "-nostdin", "-loglevel", "error", "-rw_timeout", "8000000",
             "-ss", String(position), "-re", "-i", url, "-an", "-vf",
             "scale=640:264:force_original_aspect_ratio=decrease:force_divisible_by=2,"
-                + "pad=640:264:(ow-iw)/2:(oh-ih)/2,fps=20",
+                + "pad=640:264:(ow-iw)/2:(oh-ih)/2,fps=60",
             "-q:v", "10", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
         ]
         process.standardOutput = stdout
@@ -924,31 +924,42 @@ final class MediaBridge {
             return
         }
         var buffer = [UInt8]()
+        var chunk = [UInt8](repeating: 0, count: 32768)
+        let descriptor = stdout.fileHandleForReading.fileDescriptor
         while current(token) && process.isRunning {
-            let data = stdout.fileHandleForReading.readData(ofLength: 32768)
-            if data.isEmpty { break }
-            buffer.append(contentsOf: data)
-            var start: Int?
-            var end: Int?
-            if buffer.count > 1 {
+            let count = chunk.withUnsafeMutableBytes { raw in
+                Darwin.read(descriptor, raw.baseAddress!, raw.count)
+            }
+            if count == 0 { break }
+            if count < 0 {
+                if errno == EINTR { continue }
+                break
+            }
+            buffer.append(contentsOf: chunk[0..<count])
+            while buffer.count > 3 {
+                var start: Int?
                 for index in 0..<(buffer.count - 1) {
                     if buffer[index] == 0xff && buffer[index + 1] == 0xd8 {
                         start = index
                         break
                     }
                 }
-                if let start = start, buffer.count > start + 3 {
-                    for index in start + 2..<(buffer.count - 1) {
-                        if buffer[index] == 0xff && buffer[index + 1] == 0xd9 {
-                            end = index + 2
-                            break
-                        }
+                guard let frameStart = start else {
+                    buffer.removeFirst(buffer.count - 1)
+                    break
+                }
+                if frameStart > 0 { buffer.removeFirst(frameStart) }
+                guard buffer.count > 3 else { break }
+                var end: Int?
+                for index in 2..<(buffer.count - 1) {
+                    if buffer[index] == 0xff && buffer[index + 1] == 0xd9 {
+                        end = index + 2
+                        break
                     }
                 }
-            }
-            if let start = start, let end = end {
-                let jpeg = Data(buffer[start..<end])
-                buffer.removeFirst(end)
+                guard let frameEnd = end else { break }
+                let jpeg = Data(buffer[0..<frameEnd])
+                buffer.removeFirst(frameEnd)
                 if jpeg.count <= 24576 {
                     lock.lock()
                     frame = jpeg
@@ -1223,5 +1234,5 @@ while true {
         }
     }
 
-    usleep(pendingVideo.isEmpty ? 5_000 : 2_000)
+    usleep(pendingVideo.isEmpty ? 5_000 : 200)
 }
