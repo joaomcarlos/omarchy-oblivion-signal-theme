@@ -86,14 +86,14 @@ int videoCount;
 M5Canvas back(&lcd);
 TaskHandle_t decoder, presenter;
 SemaphoreHandle_t presented;
-bool presenting;
+bool presenting, blending;
 
 // Only the main loop swaps buffers or changes overlay state. The presenter
 // owns the front buffer while USB and the JPEG engine fill the back buffer.
 void finishVideo() {
   if (!presenting) return;
   xSemaphoreTake(presented, portMAX_DELAY);
-  presenting = false;
+  presenting = blending = false;
 }
 std::atomic<int> decoded{0};
 uint32_t epoch, submitted;
@@ -400,7 +400,8 @@ void cacheLyric() {
 void presentVideo(void*) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
-    paintVideo();
+    if (blending) blendSpectrum();
+    else paintVideo();
     xSemaphoreGive(presented);
   }
 }
@@ -578,18 +579,24 @@ void drawFFTLabels() {
 
 void loop() {
   uint32_t now = millis();
+  // Drain a queued frame before the next spectrum pass. The USB ring may
+  // wrap, so a single read can return only the first part of the frame.
   static uint8_t input[2048];
-  int count = videoLink.read(input, sizeof input);
-  for (int n = 0; n < count;) {
-    auto eol = (uint8_t*)memchr(input+n, '\n', count-n);
-    int end = eol ? eol-input : count;
-    if (end > n && line.length()+end-n <= 1600)
-      line.concat((char*)input+n, end-n);
-    if (eol) {
-      receiveFrame(now);
-      line = "";
+  int count = 0;
+  for (int total = 0; total < 32768; total += count) {
+    count = videoLink.read(input, sizeof input);
+    if (count <= 0) break;
+    for (int n = 0; n < count;) {
+      auto eol = (uint8_t*)memchr(input+n, '\n', count-n);
+      int end = eol ? eol-input : count;
+      if (end > n && line.length()+end-n <= 1600)
+        line.concat((char*)input+n, end-n);
+      if (eol) {
+        receiveFrame(now);
+        line = "";
+      }
+      n = end+1;
     }
-    n = end+1;
   }
   // Bound video work to one strip per spectrum tick, even under sustained load.
   static uint32_t stripTick;
@@ -708,6 +715,7 @@ void loop() {
   }
   float rise = 1 - expf(-dt / .032f), fall = 1 - expf(-dt / .115f);
   int strongest = 0;
+  if (blending) finishVideo();
   lcd.startWrite();
   for (int i = 0; i < 48; i++) {
     float a = now - lastAudio < 350 ? target[i] : 0;
@@ -741,8 +749,10 @@ void loop() {
         put(baseline-cap, color);
         put(baseline-cap+1, color);
       }
+      int extent = oldCap[i] < 0 ? graphHeight : max(max(h, cap), max(oldHeight[i], oldCap[i]));
+      int start = reversePanel ? graphHeight-extent : 0;
       for (int j = x; j < x+18; ++j)
-        memcpy(inkRow(j)+(reversePanel ? 72 : 56), band, sizeof band);
+        memcpy(inkRow(j)+(reversePanel ? 72 : 56)+start, band+start, (extent+50)*2);
       oldHeight[i] = h;
       oldCap[i] = cap;
       continue;
@@ -805,7 +815,10 @@ void loop() {
   }
   if (pane == 1 && hasVideo && nativeFront) {
     finishVideo();
-    if (fftReady) blendSpectrum();
+    if (fftReady && presenter) {
+      blending = presenting = true;
+      xTaskNotifyGive(presenter);
+    } else if (fftReady) blendSpectrum();
   }
   frameCount++;
   if (!pane && now - lastReport >= 2000) {
