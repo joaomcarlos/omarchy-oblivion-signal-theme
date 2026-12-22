@@ -1110,7 +1110,7 @@ while true {
     for line in serial.readLines() {
         let message = line.trimmingCharacters(in: .whitespacesAndNewlines)
         if message.count == 2, message.first == "V",
-           let requested = Int(message.dropFirst()), (0...7).contains(requested) {
+           let requested = Int(message.dropFirst()), (0...7).contains(requested), requested != pane {
             pane = requested
             log("Pane \(requested + 1)")
             lastMedia = nil
