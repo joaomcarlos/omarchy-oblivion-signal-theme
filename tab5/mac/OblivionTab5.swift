@@ -784,14 +784,13 @@ final class MediaBridge {
 
     func takeFrame() -> Data? {
         lock.lock()
-        guard Self.videoPanes.contains(pane), let raw = frame else {
+        guard Self.videoPanes.contains(pane), let jpeg = frame else {
             lock.unlock()
             return nil
         }
         frame = nil
-        let currentPane = pane
         lock.unlock()
-        return encodeJPEG(raw, pane: currentPane)
+        return jpeg
     }
 
     private func encodeJPEG(_ raw: Data, pane: Int) -> Data? {
@@ -987,7 +986,11 @@ final class MediaBridge {
             if complete == lastRaw { continue }
             lastRaw = complete
             lock.lock()
-            frame = complete
+            let currentPane = pane
+            lock.unlock()
+            let jpeg = encodeJPEG(complete, pane: currentPane)
+            lock.lock()
+            frame = jpeg
             videoStatus = ""
             lock.unlock()
         }
