@@ -129,7 +129,7 @@ void decodeVideo(void*) {
     if (ok && !nativeBack) ok = nextFrame->drawJpg(jpeg, length);
     if (nativeBack && prepareBands && !fftInk) {
       auto dst = (uint16_t*)nextFrame->getBuffer();
-      for (int i = 0; i < 640*264; ++i) dst[i] = __builtin_bswap16(rawBack[i]);
+      memcpy(dst, rawBack, 640*264*sizeof(uint16_t));
       nativeBack = false;
     }
     // Pack the background in column order once per video frame. The FFT loop
@@ -168,6 +168,8 @@ void paintVideo() {
     op.in.block_offset_y = withLyrics ? stripWidth / 2 : 0;
     op.in.block_h = 264 - op.in.block_offset_y;
     op.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
+    // JPEG and M5GFX sprites store the high byte first. The framebuffer is little-endian.
+    op.byte_swap = true;
     op.out.buffer = fb;
     op.out.buffer_size = 720*1280*2;
     op.out.pic_w = 720;
@@ -215,7 +217,7 @@ void paintVideo() {
   }
   if (nativeFront && firstY < 264) {
     auto dst = (uint16_t*)front->getBuffer();
-    for (int i = firstY*640; i < 640*264; ++i) dst[i] = __builtin_bswap16(rawFront[i]);
+    memcpy(dst + firstY*640, rawFront + firstY*640, (264-firstY)*640*sizeof(uint16_t));
   }
   if (!fb || cfg.panel_width != 720 || cfg.panel_height != 1280 || !(rotation & 1)) {
     front->pushRotateZoom(640, 452, 0, 2.f, 2.f);
@@ -283,7 +285,7 @@ void paintVideo() {
     int matches = 0;
     for (int i = 0; i < 16; ++i) {
       int x = 170 + 17*i, y = 41 + 11*i;
-      matches += lcd.readPixel(x*2, 188+y*2) == (nativeFront ? rawFront[y*640+x] : front->readPixel(x, y));
+      matches += lcd.readPixel(x*2, 188+y*2) == (nativeFront ? __builtin_bswap16(rawFront[y*640+x]) : front->readPixel(x, y));
     }
     videoLink.printf("RATE pixels=%d/16 hw=%d rows=%d\n", matches, nativeFront, firstY);
     // Sample the centers of eight vertical color bars after JPEG decode and scaling.
