@@ -93,7 +93,7 @@ int videoCount;
 #include <atomic>
 M5Canvas back(&lcd);
 TaskHandle_t decoder, presenter;
-SemaphoreHandle_t presented;
+SemaphoreHandle_t presented, rawFree;
 bool presenting, blending;
 
 // Only the main loop swaps buffers or changes overlay state. The presenter
@@ -117,6 +117,7 @@ M5Canvas *front = &picture, *nextFrame = &back;
 void decodeVideo(void*) {
   for (;;) {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+    xSemaphoreTake(rawFree, portMAX_DELAY);
     size_t length = payload;
     bool ok = binaryFrame || !mbedtls_base64_decode(jpeg, sizeof jpeg, &length,
                                     (unsigned char*)encoded, payload);
@@ -600,6 +601,8 @@ void setup() {
   heartOverlay.createSprite(heartBoxWidth, heartBoxHeight);
   back.setColorDepth(16);
   back.createSprite(640, 264);
+  rawFree = xSemaphoreCreateBinary();
+  if (rawFree) xSemaphoreGive(rawFree);
   xTaskCreatePinnedToCore(decodeVideo, "video", 16384, nullptr, 1, &decoder, 0);
   picture.setColorDepth(16);
   picture.createSprite(640, 264);
@@ -697,6 +700,10 @@ void loop() {
   }
   int result = (spectrumVideo() && hasVideo && videoX < 640) ? 0 : decoded.exchange(0);
   if (result) {
+    // The compressed input is free once decoding ends; the next transfer can
+    // overlap presentation of the frame that is already decoded.
+    busy = false;
+    videoLink.println("K");
     if (result > 0 && submitted == epoch) {
       finishVideo();
       if (spectrumVideo() && (!hasVideo || nativeFront != nativeBack))
@@ -717,8 +724,7 @@ void loop() {
       if (!spectrumVideo()) repaint = true;
       if (!newBackground) ++videoCount;
     }
-    busy = false;
-    videoLink.println("K");
+    xSemaphoreGive(rawFree);
   }
   if (repaint && hasVideo && !spectrumVideo()) {
     finishVideo();

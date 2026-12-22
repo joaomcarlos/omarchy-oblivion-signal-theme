@@ -469,11 +469,10 @@ final class SerialPort {
     @discardableResult
     func write(_ data: Data) -> Bool {
         guard fd >= 0 else { return false }
-        let bytes = Array(data)
         var offset = 0
-        while offset < bytes.count {
-            let written = bytes.withUnsafeBytes { raw in
-                Darwin.write(fd, raw.baseAddress! + offset, bytes.count - offset)
+        while offset < data.count {
+            let written = data.withUnsafeBytes { raw in
+                Darwin.write(fd, raw.baseAddress! + offset, data.count - offset)
             }
             if written > 0 {
                 offset += written
@@ -798,8 +797,22 @@ final class MediaBridge {
 
     private func encodeJPEG(_ raw: Data, pane: Int) -> Data? {
         let width = 640, height = 264
-        guard raw.count == width * height * 3,
-              let provider = CGDataProvider(data: raw as CFData),
+        var input = raw
+        if pane == 1 || pane == 5 {
+            input.withUnsafeMutableBytes { buffer in
+                guard let bytes = buffer.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return }
+                let rowBytes = width * 3
+                for row in 0..<51 {
+                    let source = bytes + (212 - row) * rowBytes
+                    let destination = bytes + (213 + row) * rowBytes
+                    for index in 0..<rowBytes {
+                        destination[index] = source[index] >> 1
+                    }
+                }
+            }
+        }
+        guard input.count == width * height * 3,
+              let provider = CGDataProvider(data: input as CFData),
               let image = CGImage(width: width, height: height,
                                   bitsPerComponent: 8, bitsPerPixel: 24,
                                   bytesPerRow: width * 3,
@@ -1227,18 +1240,19 @@ while true {
     }
     // Send one chunk per loop so FFT, touch and text never queue behind a JPEG.
     if !pendingVideo.isEmpty {
-        let count = min(768, pendingVideo.count)
-        let chunk = pendingVideo.prefix(count)
-        pendingVideo.removeFirst(count)
         var packet = Data([0x4a])
-        for byte in chunk {
+        var count = 0
+        for byte in pendingVideo {
+            if count == 768 { break }
             if byte == 0x0a || byte == 0x0b {
                 packet.append(0x0b)
                 packet.append(byte ^ 0x20)
             } else {
                 packet.append(byte)
             }
+            count += 1
         }
+        pendingVideo.removeFirst(count)
         packet.append(0x0a)
         if !serial.write(packet) {
             pendingVideo.removeAll()
@@ -1248,5 +1262,5 @@ while true {
         }
     }
 
-    usleep(pendingVideo.isEmpty ? 1_000 : 200)
+    if pendingVideo.isEmpty { usleep(1_000) }
 }
