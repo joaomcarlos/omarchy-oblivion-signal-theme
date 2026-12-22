@@ -36,7 +36,7 @@ class VideoLink : public Print {
 
 jpeg_decoder_handle_t jpegEngine;
 ppa_client_handle_t scaler, blender;
-constexpr int stripWidth = 112;
+constexpr int stripWidth = 128;
 constexpr size_t stripBytes = stripWidth * 1280 * 2;
 uint16_t *stripVideo, *stripInk;
 constexpr size_t layerBytes = 528 * 1280 * 2;
@@ -76,7 +76,7 @@ bool nativeFront, nativeBack;
 size_t used;
 bool receiving, hasVideo, repaint, binaryFrame;
 String lyric, statusText, cachedLyric;
-constexpr int lyricTop = 604, lyricHeight = 96;
+constexpr int lyricTop = 188, lyricHeight = stripWidth, lyricY = 247;
 M5Canvas lyricMask(&lcd);
 int sampleX = -1, sampleY;
 M5Canvas peakStrip(&lcd);
@@ -164,13 +164,15 @@ void paintVideo() {
     op.in.buffer = rawFront;
     op.in.pic_w = op.in.block_w = 640;
     op.in.pic_h = 272;
-    op.in.block_h = pane == 4 && lyric.length() ? 208 : 264;
+    const bool withLyrics = pane == 4 && lyric.length();
+    op.in.block_offset_y = withLyrics ? stripWidth / 2 : 0;
+    op.in.block_h = 264 - op.in.block_offset_y;
     op.in.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
     op.out.buffer = fb;
     op.out.buffer_size = 720*1280*2;
     op.out.pic_w = 720;
     op.out.pic_h = 1280;
-    op.out.block_offset_x = rotation == 3 ? 188 : 532 - 2*op.in.block_h;
+    op.out.block_offset_x = rotation == 3 ? lyricTop + 2*op.in.block_offset_y : 4;
     op.out.srm_cm = PPA_SRM_COLOR_MODE_RGB565;
     op.rotation_angle = rotation == 3 ? PPA_SRM_ROTATION_ANGLE_90 : PPA_SRM_ROTATION_ANGLE_270;
     op.scale_x = op.scale_y = 2;
@@ -182,10 +184,11 @@ void paintVideo() {
       fftReady = ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK;
       return;
     }
-    if (ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK) firstY = op.in.block_h;
-    if (firstY == 208 && blender && stripVideo && stripInk && sampleX >= 0) {
-      // Compose the lower strip off-screen so no frame can erase the text.
-      op.in.block_offset_y = firstY;
+    bool scaled = ppa_do_scale_rotate_mirror(scaler, &op) == ESP_OK;
+    if (scaled && !withLyrics) firstY = 264;
+    if (scaled && withLyrics && blender && stripVideo && stripInk && sampleX >= 0) {
+      // Compose the upper strip off-screen so no frame can erase the text.
+      op.in.block_offset_y = 0;
       op.in.block_h = stripWidth / 2;
       op.out.buffer = stripVideo;
       op.out.buffer_size = stripBytes;
@@ -374,7 +377,7 @@ void cacheLyric() {
   if (lyric == cachedLyric || !lyricMask.getBuffer()) return;
   cachedLyric = lyric;
   lyricMask.fillScreen(0);
-  caption(lyricMask, lyric, 630 - lyricTop, ice);
+  caption(lyricMask, lyric, lyricY - lyricTop, ice);
   sampleX = -1;
   auto pixels = (uint16_t*)lyricMask.getBuffer();
   if (stripInk) {
@@ -668,7 +671,7 @@ void loop() {
       const int height = baseline - graphHeight - top;
       lcd.setClipRect(0, top, lcd.width(), height);
       lcd.fillRect(0, top, lcd.width(), height, bg);
-      caption(lcd, lyric.length() ? lyric : statusText, top + 8, lyric.length() ? ice : muted);
+      caption(lcd, lyric.length() ? lyric : statusText, lyricY, lyric.length() ? ice : muted);
       lcd.clearClipRect();
     } else if (repaint) {
       repaint = false;
@@ -689,7 +692,7 @@ void loop() {
         lcd.drawCenterString(statusText, 655, 211);
       } else caption(lcd, statusText, 410, muted);
       if (!hasVideo || pane != 4 || !lyricMask.getBuffer())
-        caption(lcd, lyric, 630, ice);
+        caption(lcd, lyric, lyricY, ice);
       for (int i = 0; i < 48; ++i) oldCap[i] = -1;
     }
     if (now - lastReport >= 2000) {
