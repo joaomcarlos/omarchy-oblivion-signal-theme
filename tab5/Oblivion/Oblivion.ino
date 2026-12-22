@@ -286,6 +286,12 @@ void paintVideo() {
       matches += lcd.readPixel(x*2, 188+y*2) == (nativeFront ? rawFront[y*640+x] : front->readPixel(x, y));
     }
     videoLink.printf("RATE pixels=%d/16 hw=%d rows=%d\n", matches, nativeFront, firstY);
+    // Sample the centers of eight vertical color bars after JPEG decode and scaling.
+    if (pane == 2) {
+      videoLink.print("RATE rgb565=");
+      for (int x = 80; x < 1280; x += 160) videoLink.printf("%04x ", lcd.readPixel(x, 452));
+      videoLink.println();
+    }
     if (mask && sampleX >= 0)
       videoLink.printf("RATE lyric=%04x expected=%04x\n", lcd.readPixel(sampleX, lyricTop+sampleY),
                     lyricMask.readPixel(sampleX, sampleY));
