@@ -285,7 +285,6 @@ class Media:
             return b''
         self.sent_frame = image
         if pane in (1, 5):
-            image = image.point(lambda c: int(c * .36))
             mirror = ImageOps.flip(image.crop((0, 162, 640, 213)))
             image.paste(mirror.point(lambda c: c // 2), (0, 213))
         binary = getattr(self, 'binary', False)
