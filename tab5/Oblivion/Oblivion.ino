@@ -8,17 +8,6 @@ char encoded[32768];
 alignas(64) uint8_t jpeg[24576];
 #include <driver/jpeg_decode.h>
 #include <driver/ppa.h>
-#include <driver/usb_serial_jtag.h>
-
-// Read USB packets in bulk instead of queueing each byte in a separate ISR call.
-class VideoLink : public Print {
- public:
-  using Print::write;
-  size_t write(uint8_t c) override { return write(&c, 1); }
-  size_t write(const uint8_t *p, size_t n) override {
-    return usb_serial_jtag_write_bytes(p, n, pdMS_TO_TICKS(10));
-  }
-} linkUSB;
 
 jpeg_decoder_handle_t jpegEngine;
 ppa_client_handle_t scaler;
@@ -195,9 +184,9 @@ void paintVideo() {
       int x = 170 + 17*i, y = 41 + 11*i;
       matches += lcd.readPixel(x*2, 188+y*2) == (nativeFront ? rawFront[y*640+x] : front->readPixel(x, y));
     }
-    linkUSB.printf("RATE pixels=%d/16 hw=%d rows=%d\n", matches, nativeFront, firstY);
+    Serial.printf("RATE pixels=%d/16 hw=%d rows=%d\n", matches, nativeFront, firstY);
     if (mask && sampleX >= 0)
-      linkUSB.printf("RATE lyric=%04x expected=%04x\n", lcd.readPixel(sampleX, lyricTop+sampleY),
+      Serial.printf("RATE lyric=%04x expected=%04x\n", lcd.readPixel(sampleX, lyricTop+sampleY),
                     lyricMask.readPixel(sampleX, sampleY));
   }
 }
@@ -316,7 +305,7 @@ void receiveFrame(uint32_t now) {
       payload = used;
       prepareBands = pane == 1;
       xTaskNotifyGive(decoder);
-    } else if (!busy) linkUSB.println("K");
+    } else if (!busy) Serial.println("K");
     receiving = false;
   } else if ((line[0] == 'L' || line[0] == 'S') && line[1] == '0' + pane) {
     if (line[0] == 'L') lyric = line.substring(2);
@@ -346,9 +335,8 @@ void receiveFrame(uint32_t now) {
 
 void setup() {
   M5.begin();
-  Serial.end();
-  usb_serial_jtag_driver_config_t usb = {1024, 32768};
-  ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
+  Serial.setRxBufferSize(32768);
+  Serial.begin(115200);
   jpeg_decode_engine_cfg_t engine = {};
   engine.timeout_ms = 80;
   jpeg_new_decoder_engine(&engine, &jpegEngine);
@@ -396,7 +384,7 @@ void drawPane() {
   lastReport = millis();
   graphHeight = baseline - (pane == 3 ? 310 : 260);
   lcd.fillRect(0, 184, lcd.width(), lcd.height()-184, bg);
-  linkUSB.printf("V%d\n", pane);
+  Serial.printf("V%d\n", pane);
   if (pane == 2 || pane == 4) {
     label(440, 425, "Loading...", 3, muted, 400);
     return;
@@ -434,7 +422,8 @@ void drawFFTLabels() {
 void loop() {
   uint32_t now = millis();
   static uint8_t input[2048];
-  int count = usb_serial_jtag_read_bytes(input, sizeof input, 0);
+  int count = min<int>(Serial.available(), sizeof input);
+  if (count > 0) count = Serial.read(input, count);
   for (int n = 0; n < count;) {
     auto eol = (uint8_t*)memchr(input+n, '\n', count-n);
     int end = eol ? eol-input : count;
@@ -469,7 +458,7 @@ void loop() {
       ++videoCount;
     }
     busy = false;
-    linkUSB.println("K");
+    Serial.println("K");
   }
   if (repaint && hasVideo && pane != 1) {
     if (pane == 4) cacheLyric();
@@ -489,7 +478,7 @@ void loop() {
   if (t.wasPressed()) {
     int x = t.x - controlsX;
     if (t.y >= 42 && t.y < 154 && x >= 0 && x < 398 && x % 137 < 124) {
-      if (connected) linkUSB.println("PTN"[x / 137]);
+      if (connected) Serial.println("PTN"[x / 137]);
     } else {
       pane = (pane + 1) % 5;
       drawPane();
@@ -534,9 +523,9 @@ void loop() {
         int hits = 0;
         for (int y = baseline - graphHeight; y <= baseline; y += 50)
           hits += lcd.readPixel(24, y) == lgfx::color565(23, 40, 54);
-        linkUSB.printf("RATE grid=%d/%d\n", hits, graphHeight / 50 + 1);
+        Serial.printf("RATE grid=%d/%d\n", hits, graphHeight / 50 + 1);
       }
-      linkUSB.printf("V%d\nRATE pane=%d fft=%.1f video=%.1f audio=%d\n", pane, pane+1,
+      Serial.printf("V%d\nRATE pane=%d fft=%.1f video=%.1f audio=%d\n", pane, pane+1,
                     frameCount * rate, videoCount * rate, now - lastAudio < 350);
       frameCount = videoCount = 0;
       lastReport = now;
@@ -619,7 +608,7 @@ void loop() {
   }
   frameCount++;
   if (!pane && now - lastReport >= 2000) {
-    linkUSB.printf(
+    Serial.printf(
         "FPS %.1f audio=%d spotify=%d peak=%d size=%dx%d bg565=%04x\n",
         1000.f * frameCount / (now - lastReport), now - lastAudio < 350,
         connected, selected + 1, lcd.width(), lcd.height(),
