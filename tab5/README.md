@@ -63,7 +63,7 @@ Run this on the Mac that will host the Tab5:
 git pull --ff-only
 brew install yt-dlp ffmpeg
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.2" \
-  -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio \
+  -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio -framework ImageIO \
   tab5/mac/OblivionTab5.swift -o /tmp/OblivionTab5
 /tmp/OblivionTab5 --selftest
 sh tab5/install-mac.sh

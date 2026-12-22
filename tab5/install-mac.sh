@@ -16,7 +16,7 @@ tmpdir=$(mktemp -d)
 trap 'rm -rf "$tmpdir"' EXIT
 
 swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.2" \
-    -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio \
+    -framework Accelerate -framework AppKit -framework AudioToolbox -framework CoreAudio -framework ImageIO \
     mac/OblivionTab5.swift -o "$tmpdir/OblivionTab5"
 
 identity=$(security find-identity -v -p codesigning | awk -F '"' '/Apple Development/ { print $2; exit }')

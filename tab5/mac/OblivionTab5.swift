@@ -7,6 +7,7 @@ import AudioToolbox
 import CoreAudio
 import Darwin
 import Foundation
+import ImageIO
 
 let bandCount = 48
 let fftSize = 2048
@@ -785,10 +786,44 @@ final class MediaBridge {
 
     func takeFrame() -> Data? {
         lock.lock()
-        defer { lock.unlock() }
-        guard Self.videoPanes.contains(pane), let frame = frame else { return nil }
-        self.frame = nil
-        return frame
+        guard Self.videoPanes.contains(pane), let raw = frame else {
+            lock.unlock()
+            return nil
+        }
+        frame = nil
+        let currentPane = pane
+        lock.unlock()
+        return encodeJPEG(raw, pane: currentPane)
+    }
+
+    private func encodeJPEG(_ raw: Data, pane: Int) -> Data? {
+        let width = 640, height = 264
+        guard raw.count == width * height * 3,
+              let provider = CGDataProvider(data: raw as CFData),
+              let image = CGImage(width: width, height: height,
+                                  bitsPerComponent: 8, bitsPerPixel: 24,
+                                  bytesPerRow: width * 3,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                                  provider: provider, decode: nil,
+                                  shouldInterpolate: false, intent: .defaultIntent) else {
+            return nil
+        }
+        let qualities = pane == 1 || pane == 5 ? [0.4, 0.25, 0.15] : [0.62, 0.44, 0.32, 0.2]
+        for (index, quality) in qualities.enumerated() {
+            let output = NSMutableData()
+            guard let destination = CGImageDestinationCreateWithData(
+                output, "public.jpeg" as CFString, 1, nil) else { continue }
+            CGImageDestinationAddImage(destination, image, [
+                kCGImageDestinationLossyCompressionQuality: quality,
+            ] as CFDictionary)
+            guard CGImageDestinationFinalize(destination) else { continue }
+            let jpeg = output as Data
+            if jpeg.count <= (index == qualities.count - 1 ? 24576 : 10000) {
+                return jpeg
+            }
+        }
+        return nil
     }
 
     func generationID() -> Int {
@@ -910,7 +945,7 @@ final class MediaBridge {
             "-ss", String(position), "-re", "-i", url, "-an", "-vf",
             "scale=640:264:force_original_aspect_ratio=decrease:force_divisible_by=2,"
                 + "pad=640:264:(ow-iw)/2:(oh-ih)/2,fps=60",
-            "-q:v", "10", "-f", "image2pipe", "-vcodec", "mjpeg", "pipe:1",
+            "-pix_fmt", "rgb24", "-f", "rawvideo", "pipe:1",
         ]
         process.standardOutput = stdout
         process.standardError = FileHandle.nullDevice
@@ -923,51 +958,30 @@ final class MediaBridge {
             logError("video decoder: \(error)")
             return
         }
-        var buffer = [UInt8]()
-        var chunk = [UInt8](repeating: 0, count: 32768)
+        let frameBytes = 640 * 264 * 3
+        var rawFrame = Data(count: frameBytes)
+        var offset = 0
+        var lastRaw: Data?
         let descriptor = stdout.fileHandleForReading.fileDescriptor
         while current(token) && process.isRunning {
-            let count = chunk.withUnsafeMutableBytes { raw in
-                Darwin.read(descriptor, raw.baseAddress!, raw.count)
+            let count = rawFrame.withUnsafeMutableBytes { raw in
+                Darwin.read(descriptor, raw.baseAddress!.advanced(by: offset), frameBytes - offset)
             }
             if count == 0 { break }
             if count < 0 {
                 if errno == EINTR { continue }
                 break
             }
-            buffer.append(contentsOf: chunk[0..<count])
-            while buffer.count > 3 {
-                var start: Int?
-                for index in 0..<(buffer.count - 1) {
-                    if buffer[index] == 0xff && buffer[index + 1] == 0xd8 {
-                        start = index
-                        break
-                    }
-                }
-                guard let frameStart = start else {
-                    buffer.removeFirst(buffer.count - 1)
-                    break
-                }
-                if frameStart > 0 { buffer.removeFirst(frameStart) }
-                guard buffer.count > 3 else { break }
-                var end: Int?
-                for index in 2..<(buffer.count - 1) {
-                    if buffer[index] == 0xff && buffer[index + 1] == 0xd9 {
-                        end = index + 2
-                        break
-                    }
-                }
-                guard let frameEnd = end else { break }
-                let jpeg = Data(buffer[0..<frameEnd])
-                buffer.removeFirst(frameEnd)
-                if jpeg.count <= 24576 {
-                    lock.lock()
-                    frame = jpeg
-                    videoStatus = ""
-                    lock.unlock()
-                }
-            }
-            if buffer.count > 262144 { buffer.removeFirst(buffer.count - 262144) }
+            offset += count
+            guard offset == frameBytes else { continue }
+            offset = 0
+            let complete = rawFrame
+            if complete == lastRaw { continue }
+            lastRaw = complete
+            lock.lock()
+            frame = complete
+            videoStatus = ""
+            lock.unlock()
         }
         if current(token) {
             lock.lock()
@@ -1234,5 +1248,5 @@ while true {
         }
     }
 
-    usleep(pendingVideo.isEmpty ? 5_000 : 200)
+    usleep(pendingVideo.isEmpty ? 1_000 : 200)
 }
