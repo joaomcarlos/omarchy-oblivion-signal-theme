@@ -35,6 +35,19 @@ class CurrentRateTest(unittest.TestCase):
 
 
 class SerialSinkTest(unittest.TestCase):
+    def test_drains_complete_lines_and_keeps_partial(self):
+        master, slave = pty.openpty()
+        try:
+            sink = feed.SerialSink(os.ttyname(slave))
+            os.write(master, b"imu ok\r\nrotation 3 ax")
+            self.assertEqual(sink.drain(), [b"imu ok"])
+            os.write(master, b" 1.0\n")
+            self.assertEqual(sink.drain(), [b"rotation 3 ax 1.0"])
+            sink.close()
+        finally:
+            os.close(master)
+            os.close(slave)
+
     def test_writes_complete_payload_to_tty(self):
         master, slave = pty.openpty()
         try:
