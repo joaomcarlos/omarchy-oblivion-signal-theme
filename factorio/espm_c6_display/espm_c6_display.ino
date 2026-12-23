@@ -147,7 +147,7 @@ static bool rendered_stale = true;
 static long rendered_units = 0;
 
 static bool imu_ok = false;
-static uint8_t current_rotation = 1;
+static uint8_t current_rotation = 3;
 static uint8_t pending_rotation = ROTATION_UNKNOWN;
 static uint32_t pending_since_ms = 0;
 static uint32_t last_imu_ms = 0;
@@ -188,13 +188,16 @@ static uint8_t rotation_from_accel(float ax, float ay) {
   if (abs_x < ORIENTATION_MIN_G && abs_y < ORIENTATION_MIN_G) {
     return ROTATION_UNKNOWN;
   }
+
+  uint8_t rotation;
   if (abs_x > abs_y * ORIENTATION_DOMINANCE) {
-    return ax > 0.0f ? 3 : 1;
+    rotation = ax > 0.0f ? 3 : 1;
+  } else if (abs_y > abs_x * ORIENTATION_DOMINANCE) {
+    rotation = ay > 0.0f ? 0 : 2;
+  } else {
+    return ROTATION_UNKNOWN;
   }
-  if (abs_y > abs_x * ORIENTATION_DOMINANCE) {
-    return ay > 0.0f ? 0 : 2;
-  }
-  return ROTATION_UNKNOWN;
+  return (rotation + 2) % 4;
 }
 
 static void update_orientation(void) {
