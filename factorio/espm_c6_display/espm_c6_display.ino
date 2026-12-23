@@ -144,7 +144,7 @@ static bool have_value = false;
 static bool rendered_any = false;
 static bool rendered_have = false;
 static bool rendered_stale = true;
-static long rendered_tenths = 0;
+static long rendered_units = 0;
 
 static bool imu_ok = false;
 static uint8_t current_rotation = 1;
@@ -261,11 +261,36 @@ static void pump_serial(void) {
   }
 }
 
+static void format_grouped(long value, char *out, size_t out_size) {
+  char digits[16];
+  snprintf(digits, sizeof(digits), "%ld", value);
+  size_t len = strlen(digits);
+  size_t sign = digits[0] == '-' ? 1 : 0;
+  size_t count = len - sign;
+  size_t spaces = count > 0 ? (count - 1) / 3 : 0;
+  if (len + spaces + 1 > out_size) {
+    snprintf(out, out_size, "%ld", value);
+    return;
+  }
+
+  char *write = out;
+  for (size_t i = 0; i < len; i++) {
+    *write++ = digits[i];
+    if (i >= sign) {
+      size_t pos = i - sign + 1;
+      if (pos < count && (count - pos) % 3 == 0) {
+        *write++ = ' ';
+      }
+    }
+  }
+  *write = '\0';
+}
+
 static void render(void) {
   bool stale = !have_value || (millis() - last_rx_ms) > STALE_AFTER_MS;
-  long tenths = have_value ? lroundf(current_value * 10.0f) : 0;
+  long units = have_value ? lroundf(current_value) : 0;
   bool dirty = !rendered_any || stale != rendered_stale || have_value != rendered_have ||
-               (have_value && tenths != rendered_tenths);
+               (have_value && units != rendered_units);
   if (!dirty) {
     return;
   }
@@ -277,7 +302,7 @@ static void render(void) {
     draw_centered("WAITING", 76, 4, COLOR_WAIT);
   } else {
     char number[24];
-    snprintf(number, sizeof(number), "%.1f", current_value);
+    format_grouped(units, number, sizeof(number));
     int len = strlen(number);
     int scale = (gfx->width() - 18) / (len * 6);
     if (scale > 7) scale = 7;
@@ -291,7 +316,7 @@ static void render(void) {
   rendered_any = true;
   rendered_have = have_value;
   rendered_stale = stale;
-  rendered_tenths = tenths;
+  rendered_units = units;
 }
 
 void setup(void) {
