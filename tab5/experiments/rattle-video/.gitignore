@@ -1,0 +1,4 @@
+build/
+build-mac/
+input*.rgb
+run.stderr

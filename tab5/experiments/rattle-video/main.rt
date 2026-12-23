@@ -1,0 +1,181 @@
+use std::env;
+use std::fs;
+use std::time::Instant;
+
+const WIDTH: usize = 640;
+const HEIGHT: usize = 264;
+const FRAME_BYTES: usize = WIDTH * HEIGHT * 3;
+const OUTPUT_BYTES: usize = 24576;
+
+unsafe extern "C" {
+    safe fn oblivion_encode_jpeg(
+        rgb: *const u8,
+        width: i32,
+        height: i32,
+        quality: i32,
+        output: *mut u8,
+        capacity: usize,
+    ) -> i32;
+}
+
+fn apply_reflection(input: &mut Vec<u8>) {
+    let row_bytes = WIDTH * 3;
+    let mut row = 0;
+    while row < 51 {
+        let mut index = 0;
+        while index < row_bytes {
+            let source = (212 - row) * row_bytes + index;
+            let destination = (213 + row) * row_bytes + index;
+            input[destination] = input[source] >> 1;
+            index += 1;
+        }
+        row += 1;
+    }
+}
+
+fn encode_inner(input: &Vec<u8>, pane: usize) -> Option<Vec<u8>> {
+    if input.len() != FRAME_BYTES {
+        return None;
+    }
+    let qualities: &[i32] = if pane == 1 || pane == 5 {
+        &[40, 25, 15]
+    } else {
+        &[62, 44, 32, 20]
+    };
+    let mut index = 0;
+    while index < qualities.len() {
+        let quality = qualities[index];
+        let mut output = vec![0; OUTPUT_BYTES];
+        let capacity = output.len();
+        let length = oblivion_encode_jpeg(
+            input.as_ptr(),
+            WIDTH as i32,
+            HEIGHT as i32,
+            quality,
+            output.as_mut_ptr(),
+            capacity,
+        );
+        if length > 0 {
+            let length = length as usize;
+            output.truncate(length);
+            let limit = if index + 1 == qualities.len() { OUTPUT_BYTES } else { 10000 };
+            if length <= limit {
+                return Some(output);
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+fn encode_jpeg(raw: &Vec<u8>, pane: usize) -> Option<Vec<u8>> {
+    if pane == 1 || pane == 5 {
+        let mut input = raw.clone();
+        apply_reflection(&mut input);
+        encode_inner(&input, pane)
+    } else {
+        encode_inner(raw, pane)
+    }
+}
+
+fn sample_checksum(data: &Vec<u8>, initial: u64) -> u64 {
+    let mut checksum = initial;
+    let mut index = 0;
+    while index < data.len() {
+        checksum = checksum.wrapping_add(data[index] as u64).wrapping_add((index & 255) as u64);
+        index += 4096;
+    }
+    checksum
+}
+
+#[derive(Drop)]
+struct Stats {
+    frames: usize,
+    unique: usize,
+    skipped: usize,
+    encoded: usize,
+    jpeg_bytes: usize,
+    checksum: u64,
+}
+
+fn run_once(input: &Vec<u8>, pane: usize, mode: &str) -> Stats {
+    let mut stats = Stats {
+        frames: 0,
+        unique: 0,
+        skipped: 0,
+        encoded: 0,
+        jpeg_bytes: 0,
+        checksum: 0,
+    };
+    let mut last_raw = Vec::new();
+    let mut offset = 0;
+    while offset + FRAME_BYTES <= input.len() {
+        let mut complete = Vec::with_capacity(FRAME_BYTES);
+        complete.extend_from_slice(&input[offset..offset + FRAME_BYTES]);
+        stats.frames += 1;
+        offset += FRAME_BYTES;
+        let duplicate = last_raw.len() == complete.len() && complete == last_raw;
+        if duplicate {
+            stats.skipped += 1;
+            continue;
+        }
+        stats.unique += 1;
+        if mode == "full" {
+            if let Some(jpeg) = encode_jpeg(&complete, pane) {
+                stats.encoded += 1;
+                stats.jpeg_bytes += jpeg.len();
+                stats.checksum = stats.checksum
+                    .wrapping_add(jpeg.len() as u64)
+                    .wrapping_add(jpeg[0] as u64)
+                    .wrapping_add(jpeg[jpeg.len() - 1] as u64);
+            }
+        } else if mode == "pre" {
+            if pane == 1 || pane == 5 {
+                let mut processed = complete.clone();
+                apply_reflection(&mut processed);
+                stats.checksum = sample_checksum(&processed, stats.checksum);
+            } else {
+                stats.checksum = sample_checksum(&complete, stats.checksum);
+            }
+            stats.encoded += 1;
+        } else {
+            stats.encoded += 1;
+            stats.checksum = sample_checksum(&complete, stats.checksum);
+        }
+        last_raw = complete;
+    }
+    stats
+}
+
+#[unconfined]
+fn main() {
+    let args: Vec<String> = env::args().collect();
+    if args.len() < 5 {
+        eprintln!("usage: bench-rattle INPUT PANE REPETITIONS MODE");
+        return;
+    }
+    let input = fs::read(&args[1]).unwrap();
+    let pane = args[2].parse::<usize>().unwrap();
+    let repetitions = args[3].parse::<usize>().unwrap();
+    let mode = args[4].as_str();
+    let mut repetition = 0;
+    while repetition < repetitions {
+        let started = Instant::now();
+        let stats = run_once(&input, pane, mode);
+        let nanos = started.elapsed().as_nanos();
+        println!(
+            "rattle,{},{},{},{},{},{},{},{},{},{}",
+            pane,
+            mode,
+            repetition,
+            stats.frames,
+            stats.unique,
+            stats.skipped,
+            stats.encoded,
+            stats.jpeg_bytes,
+            nanos,
+            stats.checksum
+        );
+        repetition += 1;
+    }
+}
