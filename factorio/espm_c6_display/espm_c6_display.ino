@@ -1,4 +1,6 @@
 #include <Arduino_GFX_Library.h>
+#include "FastIMU.h"
+#include <Wire.h>
 #include <ctype.h>
 #include <math.h>
 #include <stdlib.h>
@@ -12,6 +14,15 @@ static constexpr uint8_t PIN_LCD_MOSI = 2;
 static constexpr uint8_t PIN_LCD_RST = 22;
 static constexpr uint32_t STALE_AFTER_MS = 4000;
 
+static constexpr uint8_t PIN_IMU_SDA = 18;
+static constexpr uint8_t PIN_IMU_SCL = 19;
+static constexpr uint8_t IMU_ADDRESS = 0x6B;
+static constexpr uint8_t ROTATION_UNKNOWN = 255;
+static constexpr uint32_t ORIENTATION_HOLD_MS = 350;
+static constexpr uint32_t IMU_SAMPLE_MS = 100;
+static constexpr float ORIENTATION_MIN_G = 0.35f;
+static constexpr float ORIENTATION_DOMINANCE = 1.20f;
+
 static constexpr uint16_t COLOR_BG = 0x0000;
 static constexpr uint16_t COLOR_DIM = 0x4208;
 static constexpr uint16_t COLOR_LIVE = 0x07FF;
@@ -23,6 +34,10 @@ Arduino_DataBus *bus = new Arduino_HWSPI(
 
 Arduino_GFX *gfx = new Arduino_ST7789(
     bus, PIN_LCD_RST, 0, false, 172, 320, 34, 0, 34, 0);
+
+static QMI8658 imu;
+static calData imu_calibration = {0};
+static AccelData accel_data;
 
 void lcd_reg_init(void) {
   static const uint8_t init_operations[] = {
@@ -131,6 +146,12 @@ static bool rendered_have = false;
 static bool rendered_stale = true;
 static long rendered_tenths = 0;
 
+static bool imu_ok = false;
+static uint8_t current_rotation = 1;
+static uint8_t pending_rotation = ROTATION_UNKNOWN;
+static uint32_t pending_since_ms = 0;
+static uint32_t last_imu_ms = 0;
+
 static char rx_line[64];
 static size_t rx_len = 0;
 
@@ -159,6 +180,55 @@ static bool parse_value(const char *line, float *out) {
   }
   *out = value;
   return true;
+}
+
+static uint8_t rotation_from_accel(float ax, float ay) {
+  float abs_x = fabsf(ax);
+  float abs_y = fabsf(ay);
+  if (abs_x < ORIENTATION_MIN_G && abs_y < ORIENTATION_MIN_G) {
+    return ROTATION_UNKNOWN;
+  }
+  if (abs_x > abs_y * ORIENTATION_DOMINANCE) {
+    return ax > 0.0f ? 3 : 1;
+  }
+  if (abs_y > abs_x * ORIENTATION_DOMINANCE) {
+    return ay > 0.0f ? 0 : 2;
+  }
+  return ROTATION_UNKNOWN;
+}
+
+static void update_orientation(void) {
+  if (!imu_ok || millis() - last_imu_ms < IMU_SAMPLE_MS) {
+    return;
+  }
+  last_imu_ms = millis();
+
+  imu.update();
+  imu.getAccel(&accel_data);
+  uint8_t rotation = rotation_from_accel(accel_data.accelX, accel_data.accelY);
+  if (rotation == ROTATION_UNKNOWN || rotation == current_rotation) {
+    pending_rotation = ROTATION_UNKNOWN;
+    return;
+  }
+  if (pending_rotation != rotation) {
+    pending_rotation = rotation;
+    pending_since_ms = millis();
+    return;
+  }
+  if (millis() - pending_since_ms < ORIENTATION_HOLD_MS) {
+    return;
+  }
+
+  current_rotation = rotation;
+  pending_rotation = ROTATION_UNKNOWN;
+  gfx->setRotation(current_rotation);
+  rendered_any = false;
+  Serial.print("rotation ");
+  Serial.print(current_rotation);
+  Serial.print(" ax ");
+  Serial.print(accel_data.accelX, 2);
+  Serial.print(" ay ");
+  Serial.println(accel_data.accelY, 2);
 }
 
 static void handle_line(void) {
@@ -216,7 +286,7 @@ static void render(void) {
     draw_centered(number, y, scale, stale ? COLOR_STALE : COLOR_LIVE);
   }
 
-  draw_centered(stale ? "STALE" : "LIVE", 148, 1, stale ? COLOR_STALE : COLOR_DIM);
+  draw_centered(stale ? "STALE" : "LIVE", gfx->height() - 24, 1, stale ? COLOR_STALE : COLOR_DIM);
 
   rendered_any = true;
   rendered_have = have_value;
@@ -226,9 +296,14 @@ static void render(void) {
 
 void setup(void) {
   Serial.begin(115200);
+  Wire.begin(PIN_IMU_SDA, PIN_IMU_SCL);
+  Wire.setClock(400000);
+  imu_ok = imu.init(imu_calibration, IMU_ADDRESS) == 0;
+  Serial.println(imu_ok ? "imu ok" : "imu missing");
+
   gfx->begin();
   lcd_reg_init();
-  gfx->setRotation(1);
+  gfx->setRotation(current_rotation);
   gfx->fillScreen(COLOR_BG);
 
   pinMode(GFX_BL, OUTPUT);
@@ -239,6 +314,7 @@ void setup(void) {
 
 void loop(void) {
   pump_serial();
+  update_orientation();
   render();
   delay(20);
 }

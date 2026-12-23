@@ -8,8 +8,9 @@ Firmware and host feeder for the Waveshare ESP32-C6-Touch-LCD-1.47.
 - ESP32-C6FH8, 8 MB flash, native USB serial/JTAG
 - Display SPI: SCK GPIO1, MOSI GPIO2, CS GPIO14, DC GPIO15, reset GPIO22
 - Backlight: GPIO23
+- QMI8658A IMU: I2C SDA GPIO18, SCL GPIO19, address 0x6B
 
-The firmware rotates the panel into 320 x 172 landscape and intentionally shows one raw decimal number, not a dashboard: the current research effective science-per-minute value. It turns amber when the USB feed stops for more than four seconds.
+The firmware uses the accelerometer to rotate the panel into the nearest upright orientation. It intentionally shows one raw decimal number, not a dashboard: the current research effective science-per-minute value. It turns amber when the USB feed stops for more than four seconds.
 
 ## Data path
 
