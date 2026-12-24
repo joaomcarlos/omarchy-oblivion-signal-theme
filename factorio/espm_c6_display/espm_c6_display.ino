@@ -7,6 +7,11 @@
 
 #define GFX_BL 23
 
+static constexpr uint32_t BACKLIGHT_FREQ = 5000;
+static constexpr uint8_t BACKLIGHT_RESOLUTION_BITS = 10;
+static constexpr uint32_t BACKLIGHT_MAX_DUTY = (1U << BACKLIGHT_RESOLUTION_BITS) - 1U;
+static constexpr uint8_t BACKLIGHT_PERCENT = 80;
+
 static constexpr uint8_t PIN_LCD_DC = 15;
 static constexpr uint8_t PIN_LCD_CS = 14;
 static constexpr uint8_t PIN_LCD_SCK = 1;
@@ -334,8 +339,8 @@ void setup(void) {
   gfx->setRotation(current_rotation);
   gfx->fillScreen(COLOR_BG);
 
-  pinMode(GFX_BL, OUTPUT);
-  digitalWrite(GFX_BL, HIGH);
+  ledcAttach(GFX_BL, BACKLIGHT_FREQ, BACKLIGHT_RESOLUTION_BITS);
+  ledcWrite(GFX_BL, (BACKLIGHT_MAX_DUTY * BACKLIGHT_PERCENT) / 100U);
 
   render();
 }
