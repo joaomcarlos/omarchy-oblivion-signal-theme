@@ -103,48 +103,19 @@ local function emit()
   end
 
   local tech = force.current_research
-  -- Effective research rate: units of the current technology completed per
-  -- minute, measured from progress deltas over a ~60s window. Productivity,
-  -- lab speed and drain bonuses all show up in the progress rate, so this is
-  -- the real "SPM being researched" — raw pack consumption (spm above) is
-  -- what the factory physically pulls. The window smooths the bursts a
-  -- cargo-delivered factory produces; a tech switch or level wrap resets the
-  -- contiguous run so completion jumps never read as backward deltas.
+  -- Factorio records completed research units as the hidden "science" item.
+  -- Reading its one-minute flow count matches the game's SPM metric and
+  -- includes lab productivity, unlike pack consumption or progress estimates.
   local research_rate = 0
-  if tech then
-    local ring = storage.progress_samples or {}
-    storage.progress_samples = ring
-    ring[#ring + 1] = {
-      tick = game.tick,
-      progress = force.research_progress or 0,
-      name = tech.name,
-    }
-    if #ring > 64 then table.remove(ring, 1) end
-    local newest = ring[#ring]
-    local oldest = newest
-    for i = #ring - 1, 1, -1 do
-      local s = ring[i]
-      if s.name ~= tech.name or s.progress > oldest.progress then break end
-      oldest = s
+  for _, surface in pairs(game.surfaces) do
+    local stats = force.get_item_production_statistics(surface)
+    if stats.input_counts["science"] then
+      research_rate = research_rate + stats.get_flow_count{
+        name = "science",
+        category = "input",
+        precision_index = defines.flow_precision_index.one_minute,
+      }
     end
-    local dt = newest.tick - oldest.tick
-    if dt > 0 then
-      research_rate = (newest.progress - oldest.progress)
-        * (tech.research_unit_count or 1) * 3600 / dt
-    end
-    -- Research-queue jugglers can swap current_research every few seconds;
-    -- each switch resets the progress window, which reads as a spike to zero
-    -- on the rail's trace. Carry the last trustworthy rate until ~10s of
-    -- contiguous same-tech data has accumulated, then let the real value
-    -- take over again (a genuinely stalled tech still decays to zero).
-    if dt >= 600 then
-      storage.last_rate = research_rate
-    elseif storage.last_rate then
-      research_rate = storage.last_rate
-    end
-  else
-    storage.progress_samples = {}
-    storage.last_rate = nil
   end
 
   local line = helpers.table_to_json({
