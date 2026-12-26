@@ -26,7 +26,8 @@ static constexpr uint32_t ORIENTATION_HOLD_MS = 350;
 static constexpr uint32_t ORIENTATION_SAMPLE_MS = 100;
 static constexpr float ORIENTATION_MIN_G = 0.35f;
 static constexpr float ORIENTATION_DOMINANCE = 1.20f;
-static constexpr float KNOCK_G = 0.5f;
+static constexpr float KNOCK_G = 0.10f;
+static constexpr uint32_t MOTION_SAMPLE_MS = 4;
 
 Arduino_DataBus *bus = new Arduino_HWSPI(
     PIN_LCD_DC, PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_MOSI);
@@ -36,7 +37,10 @@ Arduino_GFX *gfx = new Arduino_ST7789(
 
 static QMI8658 imu;
 static calData imu_calibration = {0};
-static AccelData accel_data;
+
+// Written by motion_task, read by the main loop.
+static volatile float accel_x = 0.0f, accel_y = 0.0f, accel_z = 0.0f;
+static volatile float knock_peak = 0.0f;
 
 void lcd_reg_init(void) {
   static const uint8_t init_operations[] = {
@@ -151,6 +155,7 @@ static uint32_t last_orientation_ms = 0;
 static uint32_t last_knock_ms = 0;
 static float tilt_right = 0.0f;
 static float tilt_depth = 0.0f;
+static float shot_peak = 0.0f;
 
 static char rx_line[256];
 static size_t rx_len = 0;
@@ -178,21 +183,78 @@ static void apply_rotation(void) {
   scene.resize(gfx->width(), gfx->height());
 }
 
+static bool read_accel(float out[3]) {
+  Wire.beginTransmission(IMU_ADDRESS);
+  Wire.write(QMI8658_AX_L);
+  if (Wire.endTransmission(false) != 0 || Wire.requestFrom(IMU_ADDRESS, (uint8_t)6) != 6) {
+    return false;
+  }
+  for (int i = 0; i < 3; i++) {
+    uint8_t low = Wire.read();
+    out[i] = (int16_t)(Wire.read() << 8 | low) / 2048.0f;  // +-16 g range
+  }
+  return true;
+}
+
+// A knock is over in about 10 ms, far less than a frame, so it needs its own sampling.
+static void motion_task(void *) {
+  float a[3], rest[3];
+  while (!read_accel(rest)) {
+    vTaskDelay(pdMS_TO_TICKS(MOTION_SAMPLE_MS));
+  }
+  for (;;) {
+    vTaskDelay(pdMS_TO_TICKS(MOTION_SAMPLE_MS));
+    if (!read_accel(a)) {
+      continue;
+    }
+    // The rest position follows slow turns, so only a jolt stands out, from any side.
+    float jolt = 0.0f;
+    for (int i = 0; i < 3; i++) {
+      float d = a[i] - rest[i];
+      jolt += d * d;
+      rest[i] += d * 0.2f;
+    }
+    jolt = sqrtf(jolt);
+    if (jolt > knock_peak) {
+      knock_peak = jolt;
+    }
+    accel_x = a[0];
+    accel_y = a[1];
+    accel_z = a[2];
+  }
+}
+
+static void start_motion(void) {
+  imu_ok = imu.init(imu_calibration, IMU_ADDRESS) == 0;
+  Serial.println(imu_ok ? "imu ok" : "imu missing");
+  if (!imu_ok) {
+    return;
+  }
+  // The driver's 27 Hz low-pass flattens knocks. Use the widest one, about 70 Hz.
+  writeByteI2C(Wire, IMU_ADDRESS, QMI8658_CTRL7, 0x00);
+  writeByteI2C(Wire, IMU_ADDRESS, QMI8658_CTRL5, 0x57);
+  writeByteI2C(Wire, IMU_ADDRESS, QMI8658_CTRL7, 0x03);
+  delay(100);
+  xTaskCreate(motion_task, "motion", 3072, nullptr, 2, nullptr);
+}
+
 static void update_motion(void) {
   if (!imu_ok) {
     return;
   }
-  imu.update();
-  imu.getAccel(&accel_data);
-  float ax = accel_data.accelX, ay = accel_data.accelY, az = accel_data.accelZ;
+  float ax = accel_x, ay = accel_y, az = accel_z;
+  float jolt = knock_peak;
+  knock_peak = 0.0f;
+  shot_peak = fmaxf(shot_peak, jolt);
 
   const float right[4] = {ax, ay, -ax, -ay};
   tilt_right = constrain(right[current_rotation], -1.0f, 1.0f);
   tilt_depth = constrain(az, -1.0f, 1.0f);
 
-  if (fabsf(sqrtf(ax * ax + ay * ay + az * az) - 1.0f) > KNOCK_G && millis() - last_knock_ms > 1000) {
+  if (jolt > KNOCK_G && millis() - last_knock_ms > 1000) {
     last_knock_ms = millis();
     scene.kick();
+    Serial.printf("knock %.3f\n", jolt);
   }
 
   if (millis() - last_orientation_ms < ORIENTATION_SAMPLE_MS) {
@@ -223,8 +285,9 @@ static void update_motion(void) {
 static void send_shot(void) {
   size_t left = scene.w * scene.h * 2;
   const uint8_t *data = (const uint8_t *)framebuffer;
-  Serial.printf("shot %d %d frame_ms %lu heap %lu\n", scene.w, scene.h, (unsigned long)frame_ms,
-                (unsigned long)ESP.getFreeHeap());
+  Serial.printf("shot %d %d frame_ms %lu heap %lu jolt %.3f\n", scene.w, scene.h, (unsigned long)frame_ms,
+                (unsigned long)ESP.getFreeHeap(), shot_peak);
+  shot_peak = 0.0f;  // strongest jolt since the last shot
   while (left > 0) {
     size_t sent = Serial.write(data, left < 1024 ? left : 1024);
     if (sent == 0) {
@@ -283,8 +346,7 @@ void setup(void) {
   Serial.begin(115200);
   Wire.begin(PIN_IMU_SDA, PIN_IMU_SCL);
   Wire.setClock(400000);
-  imu_ok = imu.init(imu_calibration, IMU_ADDRESS) == 0;
-  Serial.println(imu_ok ? "imu ok" : "imu missing");
+  start_motion();
 
   gfx->begin();
   lcd_reg_init();
