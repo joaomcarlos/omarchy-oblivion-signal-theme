@@ -26,7 +26,7 @@ static constexpr uint32_t ORIENTATION_HOLD_MS = 350;
 static constexpr uint32_t ORIENTATION_SAMPLE_MS = 100;
 static constexpr float ORIENTATION_MIN_G = 0.35f;
 static constexpr float ORIENTATION_DOMINANCE = 1.20f;
-static constexpr float KNOCK_G = 0.10f;
+static constexpr float KNOCK_G = 0.05f;
 static constexpr uint32_t MOTION_SAMPLE_MS = 4;
 
 Arduino_DataBus *bus = new Arduino_HWSPI(
