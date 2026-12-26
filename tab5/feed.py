@@ -16,6 +16,9 @@ CONFIG = Path(__file__).resolve().parents[1] / "rail/cava.conf"
 
 
 def metadata(player):
+    # No main loop runs here, so deliver the signals that tell the proxy Spotify restarted.
+    while GLib.MainContext.default().iteration(False):
+        pass
     result = player.call_sync("org.freedesktop.DBus.Properties.GetAll",
                               GLib.Variant("(s)", (PLAYER,)),
                               Gio.DBusCallFlags.NONE, 150, None)
