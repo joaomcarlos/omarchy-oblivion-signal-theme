@@ -2,11 +2,18 @@
 import errno
 import json
 import os
+import re
 import sys
 import time
 
 POLL_SECONDS = 1.0
 STALE_AFTER_SECONDS = 5.0
+
+# Same order as PACK_COLOR in scene.hpp.
+PACKS = (
+    "automation", "logistic", "military", "chemical", "production", "utility",
+    "space", "metallurgic", "electromagnetic", "agricultural", "cryogenic", "promethium",
+)
 
 
 def snapshot_path():
@@ -75,7 +82,14 @@ class SerialSink:
         return lines
 
 
-def current_rate(path):
+def number(value):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
+
+
+def current_line(path):
+    """The snapshot as `rate|progress|tech|pack,pack,...`, or None without a fresh rate."""
     try:
         stat = os.stat(path)
     except OSError:
@@ -87,10 +101,18 @@ def current_rate(path):
             sample = json.load(handle)
     except (OSError, ValueError):
         return None
-    rate = sample.get("rate")
-    if isinstance(rate, (int, float)) and not isinstance(rate, bool):
-        return float(rate)
-    return None
+    if not isinstance(sample, dict):
+        return None
+    rate = number(sample.get("rate"))
+    if rate is None:
+        return None
+    progress = number(sample.get("prog")) or 0.0
+    tech = re.sub(r"[^a-z0-9-]", "", str(sample.get("tech") or "").lower())[:47]
+    spm = sample.get("spm")
+    if not isinstance(spm, dict):
+        spm = {}
+    packs = ",".join(f"{number(spm.get(f'{name}-science-pack')) or 0.0:.0f}" for name in PACKS)
+    return f"{rate:.1f}|{progress:.1f}|{tech}|{packs}\n".encode("ascii")
 
 
 def main():
@@ -113,14 +135,13 @@ def main():
                 print(f"serial read failed on {sink.path}: {message}", flush=True)
                 last_error = message
 
-        rate = current_rate(path)
-        state = "live" if rate is not None else "stale"
+        payload = current_line(path)
+        state = "live" if payload is not None else "stale"
         if state != last_state:
             print(f"science snapshot {state}: {path}", flush=True)
             last_state = state
 
-        if rate is not None:
-            payload = f"{rate:.1f}\n".encode("ascii")
+        if payload is not None:
             try:
                 sink.write(payload)
                 if last_error is not None:

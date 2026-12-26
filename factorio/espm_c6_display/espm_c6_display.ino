@@ -1,9 +1,8 @@
 #include <Arduino_GFX_Library.h>
 #include "FastIMU.h"
 #include <Wire.h>
-#include <ctype.h>
 #include <math.h>
-#include <stdlib.h>
+#include "scene.hpp"
 
 #define GFX_BL 23
 
@@ -24,15 +23,10 @@ static constexpr uint8_t PIN_IMU_SCL = 19;
 static constexpr uint8_t IMU_ADDRESS = 0x6B;
 static constexpr uint8_t ROTATION_UNKNOWN = 255;
 static constexpr uint32_t ORIENTATION_HOLD_MS = 350;
-static constexpr uint32_t IMU_SAMPLE_MS = 100;
+static constexpr uint32_t ORIENTATION_SAMPLE_MS = 100;
 static constexpr float ORIENTATION_MIN_G = 0.35f;
 static constexpr float ORIENTATION_DOMINANCE = 1.20f;
-
-static constexpr uint16_t COLOR_BG = 0x0000;
-static constexpr uint16_t COLOR_DIM = 0x4208;
-static constexpr uint16_t COLOR_LIVE = 0x07FF;
-static constexpr uint16_t COLOR_STALE = 0xFD20;
-static constexpr uint16_t COLOR_WAIT = 0xC618;
+static constexpr float KNOCK_G = 0.5f;
 
 Arduino_DataBus *bus = new Arduino_HWSPI(
     PIN_LCD_DC, PIN_LCD_CS, PIN_LCD_SCK, PIN_LCD_MOSI);
@@ -142,50 +136,24 @@ void lcd_reg_init(void) {
   bus->batchOperation(init_operations, sizeof(init_operations));
 }
 
-static float current_value = 0.0f;
+static uint16_t *framebuffer = nullptr;
+static Scene scene;
 static uint32_t last_rx_ms = 0;
 static bool have_value = false;
-
-static bool rendered_any = false;
-static bool rendered_have = false;
-static bool rendered_stale = true;
-static long rendered_units = 0;
+static uint32_t last_frame_ms = 0;
+static uint32_t frame_ms = 0;
 
 static bool imu_ok = false;
 static uint8_t current_rotation = 3;
 static uint8_t pending_rotation = ROTATION_UNKNOWN;
 static uint32_t pending_since_ms = 0;
-static uint32_t last_imu_ms = 0;
+static uint32_t last_orientation_ms = 0;
+static uint32_t last_knock_ms = 0;
+static float tilt_right = 0.0f;
+static float tilt_depth = 0.0f;
 
-static char rx_line[64];
+static char rx_line[256];
 static size_t rx_len = 0;
-
-static int text_width(const char *text, int scale) {
-  int len = strlen(text);
-  return len > 0 ? len * 6 * scale - scale : 0;
-}
-
-static void draw_centered(const char *text, int y, int scale, uint16_t color) {
-  int x = (gfx->width() - text_width(text, scale)) / 2;
-  if (x < 0) x = 0;
-  gfx->setCursor(x, y);
-  gfx->setTextColor(color, COLOR_BG);
-  gfx->setTextSize(scale, scale, 0);
-  gfx->print(text);
-}
-
-static bool parse_value(const char *line, float *out) {
-  while (*line && !isdigit((unsigned char)*line) && *line != '-' && *line != '+' && *line != '.') {
-    line++;
-  }
-  char *end = nullptr;
-  float value = strtof(line, &end);
-  if (end == line || !isfinite(value)) {
-    return false;
-  }
-  *out = value;
-  return true;
-}
 
 static uint8_t rotation_from_accel(float ax, float ay) {
   float abs_x = fabsf(ax);
@@ -205,15 +173,33 @@ static uint8_t rotation_from_accel(float ax, float ay) {
   return (rotation + 2) % 4;
 }
 
-static void update_orientation(void) {
-  if (!imu_ok || millis() - last_imu_ms < IMU_SAMPLE_MS) {
+static void apply_rotation(void) {
+  gfx->setRotation(current_rotation);
+  scene.resize(gfx->width(), gfx->height());
+}
+
+static void update_motion(void) {
+  if (!imu_ok) {
     return;
   }
-  last_imu_ms = millis();
-
   imu.update();
   imu.getAccel(&accel_data);
-  uint8_t rotation = rotation_from_accel(accel_data.accelX, accel_data.accelY);
+  float ax = accel_data.accelX, ay = accel_data.accelY, az = accel_data.accelZ;
+
+  const float right[4] = {ax, ay, -ax, -ay};
+  tilt_right = constrain(right[current_rotation], -1.0f, 1.0f);
+  tilt_depth = constrain(az, -1.0f, 1.0f);
+
+  if (fabsf(sqrtf(ax * ax + ay * ay + az * az) - 1.0f) > KNOCK_G && millis() - last_knock_ms > 1000) {
+    last_knock_ms = millis();
+    scene.kick();
+  }
+
+  if (millis() - last_orientation_ms < ORIENTATION_SAMPLE_MS) {
+    return;
+  }
+  last_orientation_ms = millis();
+  uint8_t rotation = rotation_from_accel(ax, ay);
   if (rotation == ROTATION_UNKNOWN || rotation == current_rotation) {
     pending_rotation = ROTATION_UNKNOWN;
     return;
@@ -229,22 +215,36 @@ static void update_orientation(void) {
 
   current_rotation = rotation;
   pending_rotation = ROTATION_UNKNOWN;
-  gfx->setRotation(current_rotation);
-  rendered_any = false;
-  Serial.print("rotation ");
-  Serial.print(current_rotation);
-  Serial.print(" ax ");
-  Serial.print(accel_data.accelX, 2);
-  Serial.print(" ay ");
-  Serial.println(accel_data.accelY, 2);
+  apply_rotation();
+  Serial.printf("rotation %u ax %.2f ay %.2f\n", current_rotation, ax, ay);
+}
+
+// Sends the frame on screen as raw RGB565, so the panel can be checked without a camera.
+static void send_shot(void) {
+  size_t left = scene.w * scene.h * 2;
+  const uint8_t *data = (const uint8_t *)framebuffer;
+  Serial.printf("shot %d %d frame_ms %lu heap %lu\n", scene.w, scene.h, (unsigned long)frame_ms,
+                (unsigned long)ESP.getFreeHeap());
+  while (left > 0) {
+    size_t sent = Serial.write(data, left < 1024 ? left : 1024);
+    if (sent == 0) {
+      return;
+    }
+    data += sent;
+    left -= sent;
+  }
 }
 
 static void handle_line(void) {
-  float value = 0.0f;
-  if (!parse_value(rx_line, &value)) {
+  if (strcmp(rx_line, "!shot") == 0) {
+    send_shot();
     return;
   }
-  current_value = value;
+  Telemetry telemetry;
+  if (!parse_telemetry(rx_line, &telemetry)) {
+    return;
+  }
+  scene.receive(telemetry);
   last_rx_ms = millis();
   have_value = true;
 }
@@ -269,65 +269,17 @@ static void pump_serial(void) {
   }
 }
 
-static void format_grouped(long value, char *out, size_t out_size) {
-  char digits[16];
-  snprintf(digits, sizeof(digits), "%ld", value);
-  size_t len = strlen(digits);
-  size_t sign = digits[0] == '-' ? 1 : 0;
-  size_t count = len - sign;
-  size_t spaces = count > 0 ? (count - 1) / 3 : 0;
-  if (len + spaces + 1 > out_size) {
-    snprintf(out, out_size, "%ld", value);
-    return;
-  }
-
-  char *write = out;
-  for (size_t i = 0; i < len; i++) {
-    *write++ = digits[i];
-    if (i >= sign) {
-      size_t pos = i - sign + 1;
-      if (pos < count && (count - pos) % 3 == 0) {
-        *write++ = ' ';
-      }
-    }
-  }
-  *write = '\0';
-}
-
 static void render(void) {
-  bool stale = !have_value || (millis() - last_rx_ms) > STALE_AFTER_MS;
-  long units = have_value ? lroundf(current_value) : 0;
-  bool dirty = !rendered_any || stale != rendered_stale || have_value != rendered_have ||
-               (have_value && units != rendered_units);
-  if (!dirty) {
-    return;
-  }
-
-  gfx->fillScreen(COLOR_BG);
-  draw_centered("RESEARCH ESPM", 12, 1, COLOR_DIM);
-
-  if (!have_value) {
-    draw_centered("WAITING", 76, 4, COLOR_WAIT);
-  } else {
-    char number[24];
-    format_grouped(units, number, sizeof(number));
-    int len = strlen(number);
-    int scale = (gfx->width() - 18) / (len * 6);
-    if (scale > 7) scale = 7;
-    if (scale < 2) scale = 2;
-    int y = (gfx->height() - 8 * scale) / 2 + 10;
-    draw_centered(number, y, scale, stale ? COLOR_STALE : COLOR_LIVE);
-  }
-
-  draw_centered(stale ? "STALE" : "LIVE", gfx->height() - 24, 1, stale ? COLOR_STALE : COLOR_DIM);
-
-  rendered_any = true;
-  rendered_have = have_value;
-  rendered_stale = stale;
-  rendered_units = units;
+  uint32_t now = millis();
+  frame_ms = now - last_frame_ms;
+  last_frame_ms = now;
+  bool live = have_value && now - last_rx_ms <= STALE_AFTER_MS;
+  scene.draw(fminf(frame_ms / 1000.0f, 0.1f), live, tilt_right, tilt_depth);
+  gfx->draw16bitRGBBitmap(0, 0, framebuffer, scene.w, scene.h);
 }
 
 void setup(void) {
+  Serial.setRxBufferSize(1024);
   Serial.begin(115200);
   Wire.begin(PIN_IMU_SDA, PIN_IMU_SCL);
   Wire.setClock(400000);
@@ -336,18 +288,23 @@ void setup(void) {
 
   gfx->begin();
   lcd_reg_init();
-  gfx->setRotation(current_rotation);
-  gfx->fillScreen(COLOR_BG);
+  gfx->fillScreen(0x0000);
 
   ledcAttach(GFX_BL, BACKLIGHT_FREQ, BACKLIGHT_RESOLUTION_BITS);
   ledcWrite(GFX_BL, (BACKLIGHT_MAX_DUTY * BACKLIGHT_PERCENT) / 100U);
 
-  render();
+  framebuffer = (uint16_t *)malloc(172 * 320 * 2);
+  while (framebuffer == nullptr) {
+    Serial.println("no memory for the framebuffer");
+    delay(1000);
+  }
+  scene.px = framebuffer;
+  apply_rotation();
 }
 
 void loop(void) {
   pump_serial();
-  update_orientation();
+  update_motion();
   render();
-  delay(20);
+  delay(1);
 }

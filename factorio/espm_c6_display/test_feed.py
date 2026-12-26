@@ -10,7 +10,7 @@ import unittest
 import feed
 
 
-class CurrentRateTest(unittest.TestCase):
+class CurrentLineTest(unittest.TestCase):
     def write_sample(self, payload):
         fd, path = tempfile.mkstemp(prefix="science-", suffix=".json")
         self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
@@ -18,20 +18,30 @@ class CurrentRateTest(unittest.TestCase):
         os.close(fd)
         return path
 
-    def test_reads_numeric_rate_from_fresh_snapshot(self):
-        path = self.write_sample({"rate": 249618.8})
-        self.assertEqual(feed.current_rate(path), 249618.8)
+    def test_sends_rate_progress_tech_and_packs(self):
+        path = self.write_sample({
+            "rate": 249618.8, "prog": 76.24, "tech": "physical-projectile-damage-7",
+            "spm": {"automation-science-pack": 27740.5, "promethium-science-pack": 4096},
+        })
+        self.assertEqual(
+            feed.current_line(path),
+            b"249618.8|76.2|physical-projectile-damage-7|27740,0,0,0,0,0,0,0,0,0,0,4096\n")
+
+    def test_tolerates_missing_and_odd_fields(self):
+        path = self.write_sample({"rate": 0, "tech": "a|b\n!" + "x" * 80, "spm": []})
+        line = feed.current_line(path)
+        self.assertEqual(line, b"0.0|0.0|ab" + b"x" * 45 + b"|" + b",".join([b"0"] * 12) + b"\n")
 
     def test_rejects_stale_snapshot(self):
         path = self.write_sample({"rate": 10.0})
         old = time.time() - feed.STALE_AFTER_SECONDS - 1
         os.utime(path, (old, old))
-        self.assertIsNone(feed.current_rate(path))
+        self.assertIsNone(feed.current_line(path))
 
     def test_rejects_missing_or_nonnumeric_rate(self):
-        self.assertIsNone(feed.current_rate("/definitely/missing/oblivion-science.json"))
+        self.assertIsNone(feed.current_line("/definitely/missing/oblivion-science.json"))
         path = self.write_sample({"rate": "249618.8"})
-        self.assertIsNone(feed.current_rate(path))
+        self.assertIsNone(feed.current_line(path))
 
 
 class SerialSinkTest(unittest.TestCase):
