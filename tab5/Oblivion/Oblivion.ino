@@ -1,4 +1,6 @@
 #include <M5Unified.h>
+#include <BLEDevice.h>
+#include "mijia.h"
 #include <lgfx/v1/platforms/esp32p4/Panel_DSI.hpp>
 
 auto &lcd = M5.Display;
@@ -454,6 +456,86 @@ void track(String data) {
     button(i);
 }
 
+std::atomic<int> roomTemp{INT_MIN}, roomHumidity{INT_MIN};  // tenths
+std::atomic<uint32_t> roomSeen{0};
+std::atomic<bool> roomFailed{false};
+
+class RoomListener : public BLEAdvertisedDeviceCallbacks {
+  void onResult(BLEAdvertisedDevice device) override {
+    // shortcut: any MJ_HT_V1 in range is the room, match the MAC if a second one appears.
+    int temp = roomTemp, humidity = roomHumidity;
+    bool found = false;
+    // The library appends repeated packets, so the last entry is the newest.
+    for (int i = 0; i < device.getServiceDataCount(); ++i) {
+      if (!device.getServiceDataUUID(i).equals(BLEUUID((uint16_t)0xfe95))) continue;
+      String data = device.getServiceData(i);
+      found |= mijiaDecode((const uint8_t*)data.c_str(), data.length(), temp, humidity);
+    }
+    if (!found) return;
+    roomTemp = temp;
+    roomHumidity = humidity;
+    roomSeen = millis();
+  }
+};
+
+void listenRoom(void*) {
+  if (!BLEDevice::init("")) {
+    roomFailed = true;
+    vTaskDelete(nullptr);
+  }
+  static RoomListener listener;
+  auto scan = BLEDevice::getScan();
+  scan->setAdvertisedDeviceCallbacks(&listener, true);
+  scan->setActiveScan(false);
+  scan->setInterval(100);
+  scan->setWindow(50);
+  for (;;) {
+    scan->start(15, false);
+    scan->clearResults();  // repeated packets otherwise grow the heap
+    delay(15000);
+  }
+}
+
+// One line under the artist: thermometer, temperature, droplet, humidity.
+void drawRoom(uint32_t now) {
+  static int shownTemp = INT_MIN, shownHumidity = INT_MIN;
+  if (roomFailed.exchange(false)) videoLink.println("RATE room=bluetooth-failed");
+  // The heart restores the pixels it saved, which would undo this line.
+  if (heartStarted) return;
+  int temp = roomTemp, humidity = roomHumidity;
+  uint32_t seen = roomSeen;
+  // Signed: the radio task may stamp a reading after this tick began.
+  if (int32_t(now - seen) > 300000) temp = humidity = INT_MIN;
+  if (humidity != INT_MIN) humidity = (humidity + 5) / 10;
+  if (temp == shownTemp && humidity == shownHumidity) return;
+  finishVideo();
+  shownTemp = temp;
+  shownHumidity = humidity;
+  constexpr int y = 153;
+  int x = margin;
+  lcd.fillRect(x, y, toggleX() - 2*margin, 26, bg);
+  if (temp != INT_MIN) {
+    lcd.drawRoundRect(x+4, y, 8, 18, 4, muted);
+    lcd.fillCircle(x+7, y+19, 5, hot);
+    lcd.fillRect(x+7, y+6, 2, 12, hot);
+    String text(temp / 10.f, 1);
+    label(x+24, y+1, text, 3, ice, text.length() * 18);
+    x += 24 + text.length() * 18;
+    lcd.drawCircle(x+3, y+4, 3, ice);  // Font0 has no UTF-8 degree sign
+    label(x+11, y+1, "C", 3, muted, 18);
+    x += 53;
+  }
+  if (humidity != INT_MIN) {
+    lcd.fillTriangle(x+7, y, x+1, y+14, x+13, y+14, muted);
+    lcd.fillCircle(x+7, y+16, 7, muted);
+    String text(humidity);
+    label(x+24, y+1, text, 3, ice, text.length() * 18);
+    label(x+24 + text.length()*18, y+1, "%", 3, muted, 18);
+  }
+  videoLink.printf("RATE room temp=%d humidity=%d heap=%u\n", temp, humidity,
+                   (unsigned)ESP.getFreeHeap());
+}
+
 void caption(lgfx::LGFXBase &surface, const String &text, int y, uint32_t color) {
   if (!text.length()) return;
   surface.setFont(&fonts::FreeSansBold24pt7b);
@@ -647,6 +729,7 @@ void setup() {
   picture.createSprite(640, 264);
   presented = xSemaphoreCreateBinary();
   if (presented) xTaskCreatePinnedToCore(presentVideo, "present", 8192, nullptr, 1, &presenter, 0);
+  xTaskCreatePinnedToCore(listenRoom, "room", 8192, nullptr, 1, nullptr, 0);
   drawPane();
 }
 
@@ -805,6 +888,7 @@ void loop() {
     finishVideo();
     track("");
   }
+  drawRoom(now);
   if (pane) {
     if (repaint && pane == 5) {
       finishVideo();

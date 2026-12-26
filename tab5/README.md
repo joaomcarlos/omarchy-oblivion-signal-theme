@@ -13,6 +13,17 @@ arduino-cli compile -b m5stack:esp32:m5stack_tab5 tab5/Oblivion
 arduino-cli upload -b m5stack:esp32:m5stack_tab5 -p "$PORT" tab5/Oblivion
 ```
 
+## Room sensor
+
+The Tab5 listens for a Xiaomi MJ_HT_V1 thermometer over its own Bluetooth and
+shows temperature and humidity under the artist. It needs no pairing or host
+support. The line disappears after five minutes without a reading. Changes are
+logged as `RATE room` lines. Check the packet decoder with:
+
+```sh
+c++ tab5/test_mijia.cpp -o /tmp/test_mijia && /tmp/test_mijia
+```
+
 ## Linux host
 
 ```sh
