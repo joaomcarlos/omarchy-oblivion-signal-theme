@@ -4,8 +4,42 @@
 //   /tmp/espm-preview WxH FRAMES MODE LINE     raw RGB565 frames on stdout, 25 fps
 // MODE is live, stale, wait or done (a technology finishes one second in).
 #include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <vector>
+#define private public  // the checks look at the particles
 #include "../scene.hpp"
+#undef private
+
+static int packs_in_view(const Scene &scene) {
+  int n = 0;
+  for (const Scene::P &p : scene.particles) n += p.on && p.r < 2;
+  return n;
+}
+
+// Packs scattered by repeated knocks must fall back in.
+static void knock_check() {
+  static Scene scene;
+  std::vector<uint16_t> buffer(320 * 172);
+  scene.px = buffer.data();
+  Telemetry t;
+  assert(parse_telemetry("1673982|50|worker-robots-speed-7|1,1,1,1,1,1,1,1,1,1,1,1", &t));
+  scene.receive(t);
+  for (int i = 0; i < 250; i++) scene.draw(0.04f, true, 0, 0);
+  int before = packs_in_view(scene);
+  for (int i = 0; i < 250; i++) {
+    if (i % 25 == 0) scene.kick();
+    scene.draw(0.04f, true, 0, 0);
+  }
+  int knocked = packs_in_view(scene);
+  for (int i = 0; i < 75; i++) scene.draw(0.04f, true, 0, 0);
+  int after = packs_in_view(scene);
+  printf("packs in view: %d, after ten knocks %d, three seconds later %d\n", before, knocked, after);
+  assert(before > 0 && after >= before / 2);
+}
 
 static void self_check() {
   Telemetry t;
@@ -31,6 +65,7 @@ static void self_check() {
 int main(int argc, char **argv) {
   if (argc < 5) {
     self_check();
+    knock_check();
     puts("scene checks ok");
     return 0;
   }

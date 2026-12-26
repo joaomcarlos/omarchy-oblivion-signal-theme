@@ -106,8 +106,8 @@ class Scene {
   void kick() {
     spin_boost = 7;
     for (P &p : particles) {
-      p.r += 0.5f + rnd() * 0.9f;
-      p.speed *= 0.6f;
+      // Capped, so repeated knocks cannot push the packs away for good.
+      p.r = fminf(p.r + 0.5f + rnd() * 0.9f, 2.0f + rnd() * 0.8f);
     }
   }
 
